@@ -1,0 +1,12 @@
+# Build output
+bin/
+obj/
+*.exe
+*.ico
+*.pdb
+
+# Runtime data never belongs in the repo (status files hold the start of your prompts)
+status/
+*.log
+board.ini
+seen.txt

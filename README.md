@@ -1,0 +1,120 @@
+# Amberlight
+
+**A taskbar light for Claude Code. See at a glance which of your sessions are working and which are waiting on you.**
+
+<img src="docs/taskbar.png" alt="Amberlight's taskbar button with an amber badge showing 3" height="72" align="right">
+
+Running six or eight Claude Code sessions at once is great until you lose track of them. One finished ten minutes
+ago, one has been sitting on a permission prompt, and you're tiling windows across a 4K screen trying to work out
+which is which.
+
+Amberlight puts one button on your taskbar:
+
+- **Amber, with a count**, when any session is waiting on you: a permission prompt, a question, a plan to review,
+  or a finished turn.
+- **Green** while they're all working.
+- A **Windows notification** the moment a session starts waiting. Click it to jump straight to that session.
+
+Click the button for the list: one row per session with the project, what it's doing, how long it's been in that
+state, and the chat title. **Click a row to bring that session's VS Code or terminal window to the front.**
+
+![Amberlight showing seven Claude Code sessions: three waiting, three working, one idle](docs/screenshot.png)
+
+> Not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
+
+## Install
+
+You need Windows 10 or 11, [Claude Code](https://code.claude.com) (the VS Code extension or the CLI) and
+[Node.js](https://nodejs.org). Nothing else: Amberlight compiles with the C# compiler built into Windows.
+
+```powershell
+git clone https://github.com/Lodebek/Amberlight.git
+cd Amberlight
+.\install.ps1 -StartWithWindows
+```
+
+Then right-click Amberlight's taskbar button and choose **Pin to taskbar**.
+
+Sessions that are already open show up the next time they do something, so send each one any message. New
+sessions show up as soon as they start.
+
+If PowerShell refuses to run the script, use `powershell -ExecutionPolicy Bypass -File .\install.ps1 -StartWithWindows`.
+
+To try it first without installing anything: `.\build.ps1`, then `.\bin\Amberlight.exe --demo`.
+
+### What the installer does
+
+1. Builds `Amberlight.exe` into `%LOCALAPPDATA%\Amberlight` and copies the hook script next to it.
+2. Backs up `~/.claude/settings.json`, then adds the hooks listed below. Your other settings are left alone, and
+   running the installer again replaces its hooks rather than adding duplicates.
+3. With `-StartWithWindows`, adds a sign-in entry under `HKCU\...\Run`. You can also toggle this from the app.
+4. Starts Amberlight.
+
+No admin rights needed. To remove everything: `.\uninstall.ps1`.
+
+## Using it
+
+- **Click a row** to jump to that session's window. A finished session stays amber ("YOUR TURN") until you've
+  looked at it, then turns grey.
+- **Right-click** the window for: Keep on top, Pop-up notifications, Start with Windows, Mark all finished as seen,
+  Clear idle sessions, and Quit.
+- The **X** button keeps Amberlight running on the taskbar, so the badge keeps working. Quit is in the right-click
+  menu.
+- The window sizes itself to fit every session. You only choose its width.
+
+## How it works
+
+Claude Code [hooks](https://code.claude.com/docs/en/hooks) run `amberlight-hook.js` when a session changes state.
+The hook writes one small JSON file per session to `%LOCALAPPDATA%\Amberlight\status\`, and the app reads that
+folder every second.
+
+| Hook | Shows as |
+|---|---|
+| `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | working |
+| `PermissionRequest`, `Notification` (permission prompt), `Elicitation`, `PreToolUse` for `AskUserQuestion` / `ExitPlanMode` | **needs you** |
+| `Stop` | **your turn** (finished) |
+| `SessionStart` | ready |
+| `SessionEnd` | removed from the list |
+
+The hooks run in the background (`async`), so they never slow Claude down. Each takes about 50 ms.
+
+VS Code sessions are matched to their window by the folder name in the window title. Terminal sessions are found by
+walking up from the `claude` process to the window that hosts it (Windows Terminal or a classic console). If a
+session's `claude` process goes away without saying goodbye, its row disappears on its own.
+
+### Privacy
+
+Nothing leaves your PC. Amberlight makes no network calls and never reads your conversations. To label each row,
+the hook saves the project folder, the session's state, and the first 160 characters of your most recent prompt, in
+`%LOCALAPPDATA%\Amberlight\status\`. Those files are deleted when a session ends.
+
+## Limits
+
+- Several sessions in one Windows Terminal window, as tabs: clicking brings up the window, not the right tab.
+- Two VS Code windows open on folders with the same name: clicking goes to the first one.
+- After you approve a permission prompt, the row stays amber until that tool finishes running, because Claude Code
+  has no hook for the moment you approve.
+
+## Files
+
+| Path | What |
+|---|---|
+| `src/Amberlight.cs` | The app (one file, C# 5, WinForms) |
+| `hook/amberlight-hook.js` | The Claude Code hook |
+| `install/settings.js` | Adds and removes the hooks in your Claude Code settings |
+| `build.ps1`, `install.ps1`, `uninstall.ps1` | Build, install, remove |
+
+## License
+
+[MIT](LICENSE)
+
+## About
+
+Built by [John Van Straalen](https://www.linkedin.com/in/john-van-straalen-6b16b65/) at
+[Lodebek Computer Services LLC](https://lodebek.com). Twenty-five years shipping software: two decades in QA,
+product management since 2020, and AI delivery for paying clients since 2024.
+
+Want a tool like this built for your team? Get in touch at [lodebek.com](https://lodebek.com).
+
+See also [Warden](https://github.com/Lodebek/Warden), a tray app that spots Windows problems and hands
+them to Claude Code with the diagnosis already started.

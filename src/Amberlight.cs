@@ -1,0 +1,1079 @@
+// Amberlight: a pinnable taskbar light for Claude Code sessions.
+// Reads %LOCALAPPDATA%\Amberlight\status\*.json, which hook\amberlight-hook.js writes from Claude Code hooks.
+// Taskbar button: amber badge + bar when any session waits on you, green while they all work.
+// Build: build.ps1 (uses the .NET Framework C# compiler that ships with Windows; no SDK needed).
+// Copyright (c) 2026 Lodebek Computer Services LLC. MIT License.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: System.Reflection.AssemblyTitle("Amberlight")]
+[assembly: System.Reflection.AssemblyProduct("Amberlight")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+
+namespace Amberlight
+{
+    static class Program
+    {
+        [STAThread]
+        static int Main(string[] args)
+        {
+            if (args.Length == 2 && args[0] == "--make-icon")
+            {
+                File.WriteAllBytes(args[1], Art.IcoBytes(new[] { 16, 20, 24, 32, 40, 48, 64, 256 }));
+                return 0;
+            }
+            // Per-monitor DPI so text stays sharp at 125%/150% and follows scaling changes.
+            if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            // --demo shows made-up sessions (for screenshots, or to try it before installing hooks).
+            if (args.Contains("--demo")) { Application.Run(new Board(false, true)); return 0; }
+
+            bool created;
+            using (var mutex = new Mutex(true, "Local\\Amberlight.Board", out created))
+            {
+                if (!created) { ShowExisting(); return 0; }
+                Application.Run(new Board(args.Contains("--min"), false));
+            }
+            return 0;
+        }
+
+        // A second launch (e.g. clicking the pinned icon) just brings the running board forward.
+        static void ShowExisting()
+        {
+            var me = Process.GetCurrentProcess();
+            foreach (var p in Process.GetProcessesByName(me.ProcessName))
+            {
+                if (p.Id == me.Id) continue;
+                if (p.MainWindowHandle != IntPtr.Zero) { Native.Focus(p.MainWindowHandle); return; }
+            }
+        }
+    }
+
+    class ProcInfo { public uint Parent; public string Exe; }
+
+    class Session
+    {
+        public string Id, Project, ProjectDir, State, Detail, Task, Entry, FilePath;
+        public long Since, Ts, Pid;      // Pid: the claude process, recorded by hook.js
+        public IntPtr Window;            // the VS Code window showing this project, if found
+        public string Conversation = ""; // active tab title in that window (usually the Claude chat)
+        public bool Seen;                // finished, and you have looked at its window since
+        public bool Waiting { get { return State == "needs" || (State == "done" && !Seen); } }
+        public bool Working { get { return State == "working"; } }
+        public bool IsVsCode { get { return (Entry ?? "").IndexOf("vscode", StringComparison.OrdinalIgnoreCase) >= 0; } }
+    }
+
+    class Board : Form
+    {
+        public static readonly Color Amber = Color.FromArgb(255, 176, 0);
+        public static readonly Color Green = Color.FromArgb(63, 185, 80);
+        public static readonly Color Grey = Color.FromArgb(120, 124, 130);
+        static readonly Color Bg = Color.FromArgb(30, 30, 30);
+        static readonly Color RowHover = Color.FromArgb(46, 46, 50);
+        static readonly Color Divider = Color.FromArgb(52, 52, 56);
+        static readonly Color Fg = Color.FromArgb(236, 236, 236);
+        static readonly Color Dim = Color.FromArgb(150, 150, 156);
+        const TextFormatFlags One = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+                                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string RunName = "Amberlight";
+        const long DayMs = 24L * 3600 * 1000;
+
+        readonly string home, statusDir, iniPath, seenPath;
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly JavaScriptSerializer json = new JavaScriptSerializer();
+        readonly Dictionary<string, Session> lastGood = new Dictionary<string, Session>();
+        readonly Dictionary<string, long> seenAt = new Dictionary<string, long>();
+        readonly Dictionary<string, string> lastState = new Dictionary<string, string>();
+        List<Session> sessions = new List<Session>();
+        bool firstScan = true, notifyOn = true, keepOnTop, quitting, flashing, startMin, userResizing;
+        readonly bool demo;
+        List<Session> demoSessions;
+        string appliedSig;
+        int hover = -1, dpi = 96;
+        float scale = 1f;
+        Font fName, fState, fSmall, fHead;
+        int pad, line1, line2, rowH, headH, stripe;
+        Rectangle? savedBounds;
+        ITaskbarList3 taskbar;
+        readonly uint taskbarCreatedMsg;
+        IntPtr overlayIcon = IntPtr.Zero, trayIcon = IntPtr.Zero;
+        string balloonSessionId;
+        ContextMenuStrip boardMenu, rowMenu;
+        Session menuSession;
+
+        public Board(bool startMinimized, bool demoMode)
+        {
+            startMin = startMinimized;
+            demo = demoMode;
+            home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Amberlight");
+            statusDir = Path.Combine(home, "status");
+            iniPath = Path.Combine(home, "board.ini");
+            seenPath = Path.Combine(home, "seen.txt");
+            Directory.CreateDirectory(statusDir);
+
+            Text = "Amberlight";
+            BackColor = Bg;
+            ForeColor = Fg;
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.Manual;
+            KeyPreview = true;
+            Icon = Art.AppIcon();
+
+            ApplyDpi(Native.DpiOf(Handle));
+            if (demo) demoSessions = MakeDemo();
+            else { LoadIni(); LoadSeen(); }
+            BuildMenus();
+            TopMost = keepOnTop;
+
+            tray.Text = "Amberlight";
+            tray.Icon = Icon;
+            tray.ContextMenuStrip = boardMenu;
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowBoard(); };
+            tray.BalloonTipClicked += (s, e) =>
+            {
+                var target = sessions.FirstOrDefault(x => x.Id == balloonSessionId);
+                if (target != null) Jump(target); else ShowBoard();
+            };
+            tray.Visible = !demo;
+
+            taskbarCreatedMsg = Native.RegisterWindowMessage("TaskbarButtonCreated");
+            timer.Interval = 1000;
+            timer.Tick += (s, e) => Scan();
+        }
+
+        int S(int v) { return (int)Math.Round(v * scale); }
+
+        // Fonts are sized in pixels for the window's monitor, so nothing depends on the logon-time DPI.
+        void ApplyDpi(int newDpi)
+        {
+            dpi = newDpi > 0 ? newDpi : 96;
+            scale = dpi / 96f;
+            var old = new[] { fName, fState, fSmall, fHead };
+            float px = dpi / 72f;
+            fName = new Font("Segoe UI Semibold", 14f * px, GraphicsUnit.Pixel);
+            fState = new Font("Segoe UI Semibold", 11f * px, GraphicsUnit.Pixel);
+            fSmall = new Font("Segoe UI", 10.5f * px, GraphicsUnit.Pixel);
+            fHead = new Font("Segoe UI Semibold", 11.5f * px, GraphicsUnit.Pixel);
+            foreach (var f in old) if (f != null) f.Dispose();
+            pad = S(12);
+            stripe = S(7);
+            line1 = TextRenderer.MeasureText("Ag", fName, Size.Empty, TextFormatFlags.NoPadding).Height;
+            line2 = TextRenderer.MeasureText("Ag", fSmall, Size.Empty, TextFormatFlags.NoPadding).Height;
+            rowH = pad + line1 + S(2) + line2 + pad;
+            headH = TextRenderer.MeasureText("Ag", fHead, Size.Empty, TextFormatFlags.NoPadding).Height + pad * 2;
+            MinimumSize = new Size(S(420), 0);
+            appliedSig = null; // redraw badges at the new size
+        }
+        static long Now() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
+
+        // ---------- lifecycle ----------
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            var wa = Screen.PrimaryScreen.WorkingArea;
+            var want = new Rectangle(wa.Right - S(600) - S(16), wa.Top + S(16), S(600), headH + rowH * 4);
+            if (savedBounds.HasValue && Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(savedBounds.Value.Location)))
+                want = new Rectangle(savedBounds.Value.Location, new Size(Math.Max(savedBounds.Value.Width, S(560)), want.Height));
+            Bounds = want;
+            int d = Native.DpiOf(Handle);
+            if (d != dpi) ApplyDpi(d); // saved position may be on a monitor with different scaling
+            Scan();
+            timer.Start();
+            if (startMin) WindowState = FormWindowState.Minimized;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x02E0) // WM_DPICHANGED: scaling changed or window moved to another monitor
+            {
+                ApplyDpi((int)(m.WParam.ToInt64() & 0xFFFF));
+                var r = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
+                Native.SetWindowPos(Handle, IntPtr.Zero, r.L, r.T, r.R - r.L, r.B - r.T, 0x0014 /*NOZORDER|NOACTIVATE*/);
+                FitHeight();
+                ApplyStatus();
+                Invalidate();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (taskbarCreatedMsg != 0 && m.Msg == (int)taskbarCreatedMsg)
+            {
+                try { taskbar = (ITaskbarList3)new TaskbarList(); taskbar.HrInit(); } catch { taskbar = null; }
+                appliedSig = null;
+                ApplyStatus();
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // The X button keeps the board running on the taskbar; Quit is in the right-click menu.
+            if (!quitting && !demo && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                WindowState = FormWindowState.Minimized;
+                return;
+            }
+            SaveIni();
+            tray.Visible = false;
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnResizeBegin(EventArgs e) { base.OnResizeBegin(e); userResizing = true; }
+
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            base.OnResizeEnd(e);
+            userResizing = false;
+            FitHeight();
+            SaveIni();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            // Height always follows the number of sessions; posted so it runs after a restore finishes.
+            if (WindowState == FormWindowState.Normal && !userResizing && IsHandleCreated)
+                BeginInvoke((Action)FitHeight);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) WindowState = FormWindowState.Minimized;
+            base.OnKeyDown(e);
+        }
+
+        void ShowBoard()
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Native.Focus(Handle);
+        }
+
+        void Quit() { quitting = true; Close(); }
+
+        // ---------- reading state ----------
+
+        void Scan()
+        {
+            if (demo)
+            {
+                sessions = demoSessions;
+                ApplyStatus();
+                FitHeight();
+                Invalidate();
+                return;
+            }
+            long now = Now();
+            var list = new List<Session>();
+            string[] files;
+            try { files = Directory.GetFiles(statusDir, "*.json"); } catch { files = new string[0]; }
+            var present = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+            foreach (var key in lastGood.Keys.Where(k => !present.Contains(k)).ToList()) lastGood.Remove(key);
+            var procs = Native.Processes();
+            foreach (var f in files)
+            {
+                var s = Read(f);
+                if (s == null) continue;
+                // Drop sessions that are a day stale, or whose claude process is gone (window closed, crash).
+                if (now - s.Ts > DayMs || IsDead(s, procs)) { TryDelete(f); lastGood.Remove(f); continue; }
+                list.Add(s);
+            }
+
+            MatchWindows(list, procs);
+            IntPtr fg = Native.GetForegroundWindow();
+            bool seenChanged = false;
+            foreach (var s in list)
+            {
+                if (s.State != "done") continue;
+                long at;
+                if (seenAt.TryGetValue(s.Id, out at) && at == s.Ts) s.Seen = true;
+                else if (s.Window != IntPtr.Zero && s.Window == fg) { seenAt[s.Id] = s.Ts; s.Seen = true; seenChanged = true; }
+            }
+            if (seenChanged) SaveSeen();
+
+            var fresh = new List<Session>();
+            foreach (var s in list)
+            {
+                string prev;
+                lastState.TryGetValue(s.Id, out prev);
+                if (!firstScan && s.State != prev && s.Waiting) fresh.Add(s);
+                lastState[s.Id] = s.State;
+            }
+            firstScan = false;
+
+            list.Sort((a, b) =>
+            {
+                int c = string.Compare(a.Project, b.Project, StringComparison.OrdinalIgnoreCase);
+                return c != 0 ? c : a.Id.CompareTo(b.Id);
+            });
+            sessions = list;
+            if (fresh.Count > 0) Announce(fresh, fg);
+            ApplyStatus();
+            FitHeight();
+            if (hover >= sessions.Count) hover = -1;
+            Invalidate();
+        }
+
+        Session Read(string f)
+        {
+            try
+            {
+                string text;
+                using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var r = new StreamReader(fs, Encoding.UTF8)) text = r.ReadToEnd();
+                var d = json.Deserialize<Dictionary<string, object>>(text);
+                var s = new Session
+                {
+                    FilePath = f,
+                    Id = Str(d, "session"),
+                    Project = Str(d, "project"),
+                    ProjectDir = Str(d, "projectDir"),
+                    State = Str(d, "state"),
+                    Detail = Str(d, "detail"),
+                    Task = Str(d, "task"),
+                    Entry = Str(d, "entry"),
+                    Since = Num(d, "since"),
+                    Ts = Num(d, "ts"),
+                    Pid = Num(d, "pid"),
+                };
+                if (s.Id.Length == 0) return null;
+                if (s.Project.Length == 0) s.Project = "(unknown project)";
+                lastGood[f] = s;
+                return s;
+            }
+            catch
+            {
+                Session old;
+                return lastGood.TryGetValue(f, out old) ? old : null; // mid-write; use last good copy
+            }
+        }
+
+        static string Str(Dictionary<string, object> d, string k)
+        {
+            object v;
+            return d.TryGetValue(k, out v) && v != null ? v.ToString() : "";
+        }
+
+        static long Num(Dictionary<string, object> d, string k)
+        {
+            object v;
+            try { return d.TryGetValue(k, out v) && v != null ? Convert.ToInt64(v) : 0; } catch { return 0; }
+        }
+
+        static void TryDelete(string f) { try { File.Delete(f); } catch { } }
+
+        static bool IsDead(Session s, Dictionary<uint, ProcInfo> procs)
+        {
+            if (s.Pid <= 0 || procs.Count == 0) return false;
+            ProcInfo p;
+            if (!procs.TryGetValue((uint)s.Pid, out p)) return true;
+            string exe = p.Exe.ToLowerInvariant(); // e.g. claude.exe, or claude.exe.old.123 after a self-update
+            return !(exe.StartsWith("claude") || exe.StartsWith("node"));
+        }
+
+        static readonly string[] StopAt = { "explorer.exe", "svchost.exe", "services.exe", "wininit.exe", "winlogon.exe", "sihost.exe", "userinit.exe" };
+
+        // VS Code sessions: match "<tab> - <folder> - <profile> - Visual Studio Code" by folder name.
+        // Terminal sessions: walk up from the claude process to the first ancestor that owns a window
+        // (Windows Terminal), or to a classic console's conhost.
+        static void MatchWindows(List<Session> list, Dictionary<uint, ProcInfo> procs)
+        {
+            var byPid = new Dictionary<uint, List<KeyValuePair<IntPtr, string>>>();
+            Native.EnumWindows((h, l) =>
+            {
+                if (!Native.IsWindowVisible(h)) return true;
+                var sb = new StringBuilder(512);
+                Native.GetWindowText(h, sb, sb.Capacity);
+                if (sb.Length == 0) return true;
+                uint pid;
+                Native.GetWindowThreadProcessId(h, out pid);
+                List<KeyValuePair<IntPtr, string>> wl;
+                if (!byPid.TryGetValue(pid, out wl)) byPid[pid] = wl = new List<KeyValuePair<IntPtr, string>>();
+                wl.Add(new KeyValuePair<IntPtr, string>(h, sb.ToString()));
+                return true;
+            }, IntPtr.Zero);
+
+            var codePids = new HashSet<uint>(procs.Where(kv => kv.Value.Exe.Equals("Code.exe", StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key));
+            if (procs.Count == 0) foreach (var p in Process.GetProcessesByName("Code")) { codePids.Add((uint)p.Id); p.Dispose(); }
+            var codeWins = byPid.Where(kv => codePids.Contains(kv.Key)).SelectMany(kv => kv.Value)
+                .Select(w => new KeyValuePair<IntPtr, string[]>(w.Key, w.Value.Split(new[] { " - ", " — " }, StringSplitOptions.None)))
+                .ToList();
+
+            foreach (var s in list)
+            {
+                foreach (var w in codeWins)
+                {
+                    int idx = Array.FindIndex(w.Value, x => string.Equals(x.Trim(), s.Project, StringComparison.OrdinalIgnoreCase));
+                    if (idx < 0) continue;
+                    s.Window = w.Key;
+                    s.Conversation = idx > 0 ? w.Value[0].Trim() : "";
+                    break;
+                }
+                if (s.Window == IntPtr.Zero && !s.IsVsCode && s.Pid > 0) FindHostWindow(s, procs, byPid);
+            }
+        }
+
+        static void FindHostWindow(Session s, Dictionary<uint, ProcInfo> procs, Dictionary<uint, List<KeyValuePair<IntPtr, string>>> byPid)
+        {
+            uint pid = (uint)s.Pid;
+            var visited = new HashSet<uint>();
+            for (int depth = 0; depth < 12 && pid != 0 && visited.Add(pid); depth++)
+            {
+                ProcInfo p;
+                if (!procs.TryGetValue(pid, out p)) return;
+                if (depth > 0 && StopAt.Contains(p.Exe.ToLowerInvariant())) return;
+                List<KeyValuePair<IntPtr, string>> wins;
+                if (byPid.TryGetValue(pid, out wins)) { UseWindow(s, wins[0]); return; }
+                foreach (var kv in procs)
+                {
+                    if (kv.Value.Parent == pid && kv.Value.Exe.Equals("conhost.exe", StringComparison.OrdinalIgnoreCase)
+                        && byPid.TryGetValue(kv.Key, out wins)) { UseWindow(s, wins[0]); return; }
+                }
+                pid = p.Parent;
+            }
+        }
+
+        // Claude puts the chat title in the terminal title, after a spinner/status glyph.
+        static void UseWindow(Session s, KeyValuePair<IntPtr, string> w)
+        {
+            s.Window = w.Key;
+            string t = w.Value;
+            int i = 0;
+            while (i < t.Length && !char.IsLetterOrDigit(t[i])) i++;
+            s.Conversation = t.Substring(i).Trim();
+        }
+
+        // ---------- signalling ----------
+
+        void Announce(List<Session> fresh, IntPtr fg)
+        {
+            var show = fresh.Where(s => s.Window == IntPtr.Zero || s.Window != fg).ToList();
+            if (show.Count == 0) return; // you are already looking at it
+            if (fg != Handle) Flash(true);
+            if (!notifyOn) return;
+            string title, text;
+            if (show.Count == 1)
+            {
+                var s = show[0];
+                title = s.State == "needs" ? s.Project + " needs you" : s.Project + " is done, your turn";
+                text = s.State == "needs" ? Join(s.Detail, s.Conversation) : FirstOf(s.Conversation, s.Task);
+                balloonSessionId = s.Id;
+            }
+            else
+            {
+                title = show.Count + " sessions are waiting on you";
+                text = string.Join(", ", show.Select(s => s.Project));
+                balloonSessionId = null;
+            }
+            tray.ShowBalloonTip(8000, title, FirstOf(text, "Click to jump to it"), ToolTipIcon.None);
+        }
+
+        void ApplyStatus()
+        {
+            int waiting = sessions.Count(s => s.Waiting);
+            int working = sessions.Count(s => s.Working);
+            if (waiting == 0 && flashing) Flash(false);
+            string sig = waiting + "/" + working + "/" + sessions.Count;
+            if (sig == appliedSig) return;
+            appliedSig = sig;
+
+            string summary = Summary(waiting, working);
+            Text = waiting > 0 ? "Amberlight (" + waiting + " waiting)" : "Amberlight";
+            Color c = waiting > 0 ? Amber : working > 0 ? Green : Grey;
+            int n = waiting > 0 ? waiting : working;
+
+            int iconPx = Native.SmallIconSize(dpi);
+            IntPtr th = Art.StatusIcon(c, n, iconPx);
+            tray.Icon = Icon.FromHandle(th);
+            if (trayIcon != IntPtr.Zero) Native.DestroyIcon(trayIcon);
+            trayIcon = th;
+            string tip = "Amberlight: " + summary;
+            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+
+            if (taskbar == null) return;
+            try
+            {
+                IntPtr ov = (waiting > 0 || working > 0) ? Art.StatusIcon(c, n, iconPx) : IntPtr.Zero;
+                taskbar.SetOverlayIcon(Handle, ov, summary);
+                if (overlayIcon != IntPtr.Zero) Native.DestroyIcon(overlayIcon);
+                overlayIcon = ov;
+                if (waiting > 0 || working > 0)
+                {
+                    taskbar.SetProgressValue(Handle, 100, 100);
+                    taskbar.SetProgressState(Handle, waiting > 0 ? TBPF.PAUSED : TBPF.NORMAL); // yellow : green
+                }
+                else taskbar.SetProgressState(Handle, TBPF.NOPROGRESS);
+                taskbar.SetThumbnailTooltip(Handle, tip);
+            }
+            catch { taskbar = null; }
+        }
+
+        void Flash(bool on)
+        {
+            var fi = new FLASHWINFO();
+            fi.cbSize = (uint)Marshal.SizeOf(typeof(FLASHWINFO));
+            fi.hwnd = Handle;
+            fi.dwFlags = on ? 2u /*TRAY*/ | 12u /*TIMERNOFG*/ : 0u /*STOP*/;
+            fi.uCount = on ? 3u : 0u;
+            Native.FlashWindowEx(ref fi);
+            flashing = on;
+        }
+
+        static string Summary(int waiting, int working)
+        {
+            var parts = new List<string>();
+            if (waiting > 0) parts.Add(waiting + " waiting on you");
+            if (working > 0) parts.Add(working + " working");
+            return parts.Count > 0 ? string.Join(" · ", parts) : "all idle";
+        }
+
+        // ---------- actions ----------
+
+        static List<Session> MakeDemo()
+        {
+            long now = Now();
+            Func<string, string, string, string, int, Session> mk = (project, state, detail, chat, agoSec) => new Session
+            {
+                Id = project, Project = project, State = state, Detail = detail, Conversation = chat,
+                Since = now - agoSec * 1000L, Ts = now, Entry = "demo",
+            };
+            var list = new List<Session>
+            {
+                mk("api-gateway", "needs", "Wants to use Bash", "Fix the flaky retry test", 48),
+                mk("billing-service", "working", "", "Move invoices to the v2 schema", 12 * 60),
+                mk("docs-site", "done", "", "Rewrite the quick-start guide", 3 * 60),
+                mk("firmware", "working", "", "Port the display driver to the new board", 41 * 60),
+                mk("marketing-site", "done", "", "Tighten the landing page copy", 65 * 60),
+                mk("mobile-app", "needs", "Has a question for you", "Offline sync design", 2 * 60),
+                mk("search-indexer", "working", "", "Speed up the nightly reindex", 5 * 60),
+            };
+            list[4].Seen = true; // finished, and already looked at
+            return list;
+        }
+
+        void Jump(Session s)
+        {
+            if (demo) return;
+            if (s.State == "done") { seenAt[s.Id] = s.Ts; s.Seen = true; SaveSeen(); }
+            if (s.Window != IntPtr.Zero && Native.IsWindow(s.Window))
+                Log("jump " + s.Project + " -> 0x" + s.Window.ToInt64().ToString("X") + ": " + Native.Focus(s.Window));
+            else if (s.IsVsCode && Directory.Exists(s.ProjectDir))
+            {
+                // No window matched by title: ask VS Code to focus (or open) that folder.
+                try
+                {
+                    Process.Start(new ProcessStartInfo("cmd.exe", "/c code \"" + s.ProjectDir + "\"")
+                    { CreateNoWindow = true, UseShellExecute = false });
+                }
+                catch { }
+                Log("jump " + s.Project + ": no window matched, asked VS Code to open " + s.ProjectDir);
+            }
+            else Log("jump " + s.Project + ": no window found (pid " + s.Pid + ")");
+            ApplyStatus();
+            Invalidate();
+        }
+
+        void RemoveSession(Session s)
+        {
+            TryDelete(s.FilePath);
+            lastGood.Remove(s.FilePath);
+            Scan();
+        }
+
+        void BuildMenus()
+        {
+            boardMenu = new ContextMenuStrip();
+            var show = new ToolStripMenuItem("Show board", null, (s, e) => ShowBoard());
+            var top = new ToolStripMenuItem("Keep on top", null, (s, e) => { keepOnTop = !keepOnTop; TopMost = keepOnTop; SaveIni(); });
+            var pop = new ToolStripMenuItem("Pop-up notifications", null, (s, e) => { notifyOn = !notifyOn; SaveIni(); });
+            var start = new ToolStripMenuItem("Start with Windows", null, (s, e) => SetStartup(!StartupOn()));
+            var seenAll = new ToolStripMenuItem("Mark all finished as seen", null, (s, e) =>
+            {
+                foreach (var x in sessions.Where(x => x.State == "done")) seenAt[x.Id] = x.Ts;
+                SaveSeen();
+                Scan();
+            });
+            var clear = new ToolStripMenuItem("Clear idle sessions", null, (s, e) =>
+            {
+                foreach (var x in sessions.Where(x => x.State == "ready" || (x.State == "done" && x.Seen)).ToList()) TryDelete(x.FilePath);
+                Scan();
+            });
+            var folder = new ToolStripMenuItem("Open status folder", null, (s, e) => Process.Start("explorer.exe", statusDir));
+            var quit = new ToolStripMenuItem("Quit Amberlight", null, (s, e) => Quit());
+            boardMenu.Items.AddRange(new ToolStripItem[] { show, new ToolStripSeparator(), top, pop, start, new ToolStripSeparator(), seenAll, clear, folder, new ToolStripSeparator(), quit });
+            boardMenu.Opening += (s, e) => { top.Checked = keepOnTop; pop.Checked = notifyOn; start.Checked = StartupOn(); };
+
+            rowMenu = new ContextMenuStrip();
+            var jump = new ToolStripMenuItem("Jump to its window", null, (s, e) => { if (menuSession != null) Jump(menuSession); });
+            var seen = new ToolStripMenuItem("Mark as seen", null, (s, e) =>
+            {
+                if (menuSession != null) { seenAt[menuSession.Id] = menuSession.Ts; SaveSeen(); Scan(); }
+            });
+            var explore = new ToolStripMenuItem("Open project folder", null, (s, e) =>
+            {
+                if (menuSession != null && Directory.Exists(menuSession.ProjectDir)) Process.Start("explorer.exe", menuSession.ProjectDir);
+            });
+            var remove = new ToolStripMenuItem("Remove from list", null, (s, e) => { if (menuSession != null) RemoveSession(menuSession); });
+            rowMenu.Items.AddRange(new ToolStripItem[] { jump, seen, explore, new ToolStripSeparator(), remove });
+            rowMenu.Opening += (s, e) => { seen.Enabled = menuSession != null && menuSession.State == "done" && !menuSession.Seen; };
+        }
+
+        static bool StartupOn()
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null;
+        }
+
+        static void SetStartup(bool on)
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+            {
+                if (on) k.SetValue(RunName, "\"" + Application.ExecutablePath + "\" --min");
+                else k.DeleteValue(RunName, false);
+            }
+        }
+
+        // ---------- drawing ----------
+
+        // The window is always exactly tall enough for every session (you only choose its width).
+        void FitHeight()
+        {
+            if (WindowState != FormWindowState.Normal || userResizing) return;
+            var wa = Screen.FromControl(this).WorkingArea;
+            int want = Math.Min(headH + Math.Max(1, sessions.Count) * rowH, wa.Height * 9 / 10);
+            if (ClientSize.Height == want) return;
+            ClientSize = new Size(ClientSize.Width, want);
+            if (Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
+        }
+
+        int RowAt(int y)
+        {
+            if (y < headH) return -1;
+            int i = (y - headH) / rowH;
+            return i < sessions.Count ? i : -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int i = RowAt(e.Y);
+            if (i == hover) return;
+            hover = i;
+            Cursor = i >= 0 ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hover == -1) return;
+            hover = -1;
+            Cursor = Cursors.Default;
+            Invalidate();
+        }
+
+        void Log(string msg)
+        {
+            try
+            {
+                string p = Path.Combine(home, "board.log");
+                if (File.Exists(p) && new FileInfo(p).Length > 200000) File.Delete(p);
+                File.AppendAllText(p, DateTime.Now.ToString("HH:mm:ss.fff") + " " + msg + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            int i = RowAt(e.Y);
+            if (e.Button == MouseButtons.Left && i >= 0) Jump(sessions[i]);
+            else if (e.Button == MouseButtons.Right)
+            {
+                if (i >= 0) { menuSession = sessions[i]; rowMenu.Show(this, e.Location); }
+                else boardMenu.Show(this, e.Location);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            int w = ClientSize.Width;
+            int waiting = sessions.Count(s => s.Waiting), working = sessions.Count(s => s.Working);
+
+            var head = new Rectangle(pad, 0, w - pad * 2, headH);
+            Color hc = waiting > 0 ? Amber : working > 0 ? Green : Dim;
+            TextRenderer.DrawText(g, sessions.Count == 0 ? "No sessions yet" : Summary(waiting, working), fHead, head, hc, One);
+            TextRenderer.DrawText(g, "click a row to jump to it", fSmall, head, Dim, One | TextFormatFlags.Right);
+            using (var p = new Pen(Divider)) g.DrawLine(p, 0, headH - 1, w, headH - 1);
+
+            if (sessions.Count == 0)
+            {
+                TextRenderer.DrawText(g, "Sessions show up when they start or when you send them a message.", fSmall,
+                    new Rectangle(pad, headH, w - pad * 2, rowH), Dim, TextFormatFlags.WordBreak | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                return;
+            }
+
+            long now = Now();
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                var s = sessions[i];
+                var r = new Rectangle(0, headH + i * rowH, w, rowH);
+                if (r.Top > ClientSize.Height) break;
+                Color c = s.Waiting ? Amber : s.Working ? Green : Grey;
+                if (i == hover) using (var b = new SolidBrush(RowHover)) g.FillRectangle(b, r);
+                if (s.Waiting) using (var b = new SolidBrush(Color.FromArgb(28, Amber))) g.FillRectangle(b, r);
+                using (var b = new SolidBrush(c)) g.FillRectangle(b, 0, r.Y, stripe, r.Height);
+
+                string label = s.State == "needs" ? "NEEDS YOU" : s.State == "done" ? (s.Seen ? "idle" : "YOUR TURN")
+                             : s.State == "working" ? "working" : "ready";
+                string el = Elapsed(now - s.Since);
+                int y1 = r.Y + pad;
+                int xr = w - pad;
+                int elW = TextRenderer.MeasureText(g, el, fSmall, Size.Empty, TextFormatFlags.NoPadding).Width;
+                TextRenderer.DrawText(g, el, fSmall, new Rectangle(xr - elW, y1, elW, line1), Dim, One);
+                xr -= elW + pad;
+                int lbW = TextRenderer.MeasureText(g, label, fState, Size.Empty, TextFormatFlags.NoPadding).Width;
+                TextRenderer.DrawText(g, label, fState, new Rectangle(xr - lbW, y1, lbW, line1), c, One);
+                xr -= lbW + pad;
+
+                int x = stripe + pad;
+                TextRenderer.DrawText(g, s.Project, fName, new Rectangle(x, y1, Math.Max(0, xr - x), line1),
+                    s.Waiting || s.Working ? Fg : Dim, One);
+
+                string sub = FirstOf(s.Conversation, s.Task);
+                if (s.State == "needs") sub = Join(s.Detail, sub);
+                if (s.Window == IntPtr.Zero && !demo) sub = Join(sub, s.IsVsCode ? "VS Code window not found" : "terminal session");
+                TextRenderer.DrawText(g, sub, fSmall, new Rectangle(x, y1 + line1 + S(2), w - x - pad, line2),
+                    s.State == "needs" ? Fg : Dim, One);
+
+                using (var p = new Pen(Divider)) g.DrawLine(p, stripe, r.Bottom - 1, w, r.Bottom - 1);
+            }
+        }
+
+        static string Elapsed(long ms)
+        {
+            long sec = Math.Max(0, ms / 1000);
+            if (sec < 60) return sec + "s";
+            if (sec < 3600) return (sec / 60) + "m";
+            if (sec < 86400) return (sec / 3600) + "h " + (sec % 3600 / 60).ToString("00") + "m";
+            return (sec / 86400) + "d";
+        }
+
+        static string FirstOf(string a, string b) { return string.IsNullOrEmpty(a) ? (b ?? "") : a; }
+
+        static string Join(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a)) return b ?? "";
+            if (string.IsNullOrEmpty(b)) return a;
+            return a + "  ·  " + b;
+        }
+
+        // ---------- settings ----------
+
+        void LoadIni()
+        {
+            try
+            {
+                if (!File.Exists(iniPath)) return;
+                var d = File.ReadAllLines(iniPath).Select(l => l.Split(new[] { '=' }, 2)).Where(p => p.Length == 2)
+                            .ToDictionary(p => p[0].Trim(), p => p[1].Trim());
+                string v;
+                if (d.TryGetValue("notify", out v)) notifyOn = v != "0";
+                if (d.TryGetValue("top", out v)) keepOnTop = v == "1";
+                int x, y, wd;
+                if (d.TryGetValue("x", out v) && int.TryParse(v, out x) && d.TryGetValue("y", out v) && int.TryParse(v, out y)
+                    && d.TryGetValue("w", out v) && int.TryParse(v, out wd))
+                    savedBounds = new Rectangle(x, y, Math.Max(wd, S(380)), 0);
+            }
+            catch { }
+        }
+
+        // Which finished sessions you've already looked at, so a restart doesn't turn them amber again.
+        void LoadSeen()
+        {
+            try
+            {
+                if (!File.Exists(seenPath)) return;
+                foreach (var line in File.ReadAllLines(seenPath))
+                {
+                    var p = line.Split(' ');
+                    long ts;
+                    if (p.Length == 2 && long.TryParse(p[1], out ts)) seenAt[p[0]] = ts;
+                }
+            }
+            catch { }
+        }
+
+        void SaveSeen()
+        {
+            if (demo) return;
+            try
+            {
+                var live = new HashSet<string>(sessions.Select(s => s.Id));
+                foreach (var k in seenAt.Keys.Where(k => sessions.Count > 0 && !live.Contains(k)).ToList()) seenAt.Remove(k);
+                File.WriteAllLines(seenPath, seenAt.Select(kv => kv.Key + " " + kv.Value));
+            }
+            catch { }
+        }
+
+        void SaveIni()
+        {
+            if (demo) return;
+            try
+            {
+                var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                File.WriteAllLines(iniPath, new[]
+                {
+                    "x=" + b.X, "y=" + b.Y, "w=" + b.Width,
+                    "top=" + (keepOnTop ? "1" : "0"), "notify=" + (notifyOn ? "1" : "0"),
+                });
+            }
+            catch { }
+        }
+    }
+
+    static class Art
+    {
+        // App icon: dark tile with three status rows (green, amber, grey).
+        public static Bitmap AppBitmap(int size)
+        {
+            var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                using (var path = RoundRect(new RectangleF(0, 0, size, size), size * 0.22f))
+                using (var b = new SolidBrush(Color.FromArgb(40, 40, 44))) g.FillPath(b, path);
+                Color[] dots = { Board.Green, Board.Amber, Board.Grey };
+                for (int i = 0; i < 3; i++)
+                {
+                    float cy = size * (0.27f + 0.23f * i);
+                    float d = size * 0.19f;
+                    using (var b = new SolidBrush(dots[i])) g.FillEllipse(b, size * 0.16f, cy - d / 2, d, d);
+                    using (var b = new SolidBrush(Color.FromArgb(210, 210, 215)))
+                        g.FillRectangle(b, size * 0.44f, cy - size * 0.05f, size * 0.40f, size * 0.10f);
+                }
+            }
+            return bmp;
+        }
+
+        public static Icon AppIcon()
+        {
+            return new Icon(new MemoryStream(IcoBytes(new[] { 16, 20, 24, 32, 40, 48, 64 })));
+        }
+
+        // Round badge with a count, used for the taskbar overlay and the tray.
+        public static IntPtr StatusIcon(Color c, int n, int size)
+        {
+            using (var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    g.Clear(Color.Transparent);
+                    using (var b = new SolidBrush(c)) g.FillEllipse(b, 0, 0, size - 1, size - 1);
+                    using (var p = new Pen(Color.FromArgb(150, 0, 0, 0), Math.Max(1f, size / 16f))) g.DrawEllipse(p, 0.5f, 0.5f, size - 2, size - 2);
+                    if (n > 0)
+                    {
+                        string t = n > 9 ? "9+" : n.ToString();
+                        using (var f = new Font("Segoe UI", size * (t.Length > 1 ? 0.48f : 0.66f), FontStyle.Bold, GraphicsUnit.Pixel))
+                        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                        using (var b = new SolidBrush(Color.FromArgb(20, 20, 20)))
+                            g.DrawString(t, f, b, new RectangleF(0, size * 0.03f, size, size), sf);
+                    }
+                }
+                return bmp.GetHicon();
+            }
+        }
+
+        static GraphicsPath RoundRect(RectangleF r, float rad)
+        {
+            var p = new GraphicsPath();
+            float d = rad * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        // Multi-size .ico with classic 32-bit DIB entries (loads everywhere, including WinForms).
+        public static byte[] IcoBytes(int[] sizes)
+        {
+            var entries = sizes.Select(s => { using (var b = AppBitmap(s)) return DibEntry(b); }).ToList();
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write((short)0); bw.Write((short)1); bw.Write((short)sizes.Length);
+                int offset = 6 + 16 * sizes.Length;
+                for (int i = 0; i < sizes.Length; i++)
+                {
+                    byte dim = (byte)(sizes[i] >= 256 ? 0 : sizes[i]);
+                    bw.Write(dim); bw.Write(dim); bw.Write((byte)0); bw.Write((byte)0);
+                    bw.Write((short)1); bw.Write((short)32);
+                    bw.Write(entries[i].Length); bw.Write(offset);
+                    offset += entries[i].Length;
+                }
+                foreach (var e in entries) bw.Write(e);
+                bw.Flush();
+                return ms.ToArray();
+            }
+        }
+
+        static byte[] DibEntry(Bitmap bmp)
+        {
+            int w = bmp.Width, h = bmp.Height, maskStride = ((w + 31) / 32) * 4;
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write(40); bw.Write(w); bw.Write(h * 2); bw.Write((short)1); bw.Write((short)32);
+                bw.Write(0); bw.Write(w * h * 4 + maskStride * h); bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
+                for (int y = h - 1; y >= 0; y--)
+                    for (int x = 0; x < w; x++)
+                    {
+                        var c = bmp.GetPixel(x, y);
+                        bw.Write(c.B); bw.Write(c.G); bw.Write(c.R); bw.Write(c.A);
+                    }
+                bw.Write(new byte[maskStride * h]);
+                bw.Flush();
+                return ms.ToArray();
+            }
+        }
+    }
+
+    static class Native
+    {
+        public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc p, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] public static extern bool FlashWindowEx(ref FLASHWINFO fi);
+        [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string s);
+        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
+        [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern int GetSystemMetricsForDpi(int i, uint dpi);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct PROCESSENTRY32W
+        {
+            public uint dwSize, cntUsage, th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID, cntThreads, th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snap, ref PROCESSENTRY32W e);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32W e);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+        // pid -> (parent pid, exe name) for every process, in one cheap snapshot.
+        public static Dictionary<uint, ProcInfo> Processes()
+        {
+            var map = new Dictionary<uint, ProcInfo>();
+            IntPtr snap = CreateToolhelp32Snapshot(2 /*TH32CS_SNAPPROCESS*/, 0);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return map;
+            try
+            {
+                var e = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W)) };
+                for (bool ok = Process32FirstW(snap, ref e); ok; ok = Process32NextW(snap, ref e))
+                    map[e.th32ProcessID] = new ProcInfo { Parent = e.th32ParentProcessID, Exe = e.szExeFile ?? "" };
+            }
+            finally { CloseHandle(snap); }
+            return map;
+        }
+
+        public static int DpiOf(IntPtr h)
+        {
+            try { int d = (int)GetDpiForWindow(h); return d > 0 ? d : 96; } catch { return 96; }
+        }
+
+        public static int SmallIconSize(int dpi)
+        {
+            try { return GetSystemMetricsForDpi(49 /*SM_CXSMICON*/, (uint)dpi); } catch { return 16 * dpi / 96; }
+        }
+
+        // Bring a window forward even when this app is not the foreground app (e.g. from a toast).
+        public static string Focus(IntPtr h)
+        {
+            if (IsIconic(h)) ShowWindow(h, 9 /*SW_RESTORE*/);
+            uint unused;
+            IntPtr before = GetForegroundWindow();
+            uint fgThread = GetWindowThreadProcessId(before, out unused);
+            uint me = GetCurrentThreadId();
+            bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+            bool ok = SetForegroundWindow(h);
+            BringWindowToTop(h);
+            if (attached) AttachThreadInput(me, fgThread, false);
+            return string.Format("fg before=0x{0:X} attached={1} SetForegroundWindow={2} fg after=0x{3:X}",
+                before.ToInt64(), attached, ok, GetForegroundWindow().ToInt64());
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; }
+
+    enum TBPF { NOPROGRESS = 0, INDETERMINATE = 1, NORMAL = 2, ERROR = 4, PAUSED = 8 }
+
+    [ComImport, Guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ITaskbarList3
+    {
+        void HrInit();
+        void AddTab(IntPtr hwnd);
+        void DeleteTab(IntPtr hwnd);
+        void ActivateTab(IntPtr hwnd);
+        void SetActiveAlt(IntPtr hwnd);
+        void MarkFullscreenWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fullscreen);
+        void SetProgressValue(IntPtr hwnd, ulong completed, ulong total);
+        void SetProgressState(IntPtr hwnd, TBPF state);
+        void RegisterTab(IntPtr hwndTab, IntPtr hwndMdi);
+        void UnregisterTab(IntPtr hwndTab);
+        void SetTabOrder(IntPtr hwndTab, IntPtr hwndInsertBefore);
+        void SetTabActive(IntPtr hwndTab, IntPtr hwndMdi, uint reserved);
+        void ThumbBarAddButtons(IntPtr hwnd, uint count, IntPtr buttons);
+        void ThumbBarUpdateButtons(IntPtr hwnd, uint count, IntPtr buttons);
+        void ThumbBarSetImageList(IntPtr hwnd, IntPtr himl);
+        void SetOverlayIcon(IntPtr hwnd, IntPtr hIcon, [MarshalAs(UnmanagedType.LPWStr)] string description);
+        void SetThumbnailTooltip(IntPtr hwnd, [MarshalAs(UnmanagedType.LPWStr)] string tip);
+        void SetThumbnailClip(IntPtr hwnd, IntPtr clip);
+    }
+
+    [ComImport, Guid("56fdf344-fd6d-11d0-958a-006097c9a090"), ClassInterface(ClassInterfaceType.None)]
+    class TaskbarList { }
+}
