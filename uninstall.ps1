@@ -1,6 +1,6 @@
 <#
 Removes Amberlight: stops it, takes its hooks out of your Claude Code settings (after a backup),
-removes the start-with-Windows entry and deletes %LOCALAPPDATA%\Amberlight.
+removes the start-with-Windows entry and the browser helper's registry entries, and deletes %LOCALAPPDATA%\Amberlight.
 #>
 $ErrorActionPreference = 'Stop'
 $appDir = Join-Path $env:LOCALAPPDATA 'Amberlight'
@@ -17,7 +17,13 @@ else {
 }
 
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Amberlight -ErrorAction SilentlyContinue
+foreach ($vendor in 'Google\Chrome', 'Microsoft\Edge', 'BraveSoftware\Brave-Browser') {
+    Remove-Item "HKCU:\Software\$vendor\NativeMessagingHosts\com.lodebek.amberlight" -ErrorAction SilentlyContinue
+}
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*amberlight-browser-host.js*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 500
 Remove-Item $appDir -Recurse -Force -ErrorAction SilentlyContinue
 
 'Amberlight is removed. If you pinned it, right-click its taskbar icon and choose Unpin from taskbar.'
+'If you loaded the browser extension, remove "Amberlight for browser chats" on the browser''s extensions page.'

@@ -10,6 +10,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -75,6 +76,10 @@ namespace Amberlight
         public bool Waiting { get { return State == "needs" || (State == "done" && !Seen); } }
         public bool Working { get { return State == "working"; } }
         public bool IsVsCode { get { return (Entry ?? "").IndexOf("vscode", StringComparison.OrdinalIgnoreCase) >= 0; } }
+        // A Claude or Gemini tab, reported by the browser extension through amberlight-browser-host.js (that is Pid).
+        public bool IsBrowser { get { return Entry == "browser"; } }
+        public long TabId;
+        public string Browser = "", TabTitle = "";
     }
 
     class Board : Form
@@ -343,7 +348,8 @@ namespace Amberlight
                 var s = Read(f);
                 if (s == null) continue;
                 // Drop sessions that are a day stale, or whose claude process is gone (window closed, crash).
-                if (now - s.Ts > DayMs || IsDead(s, procs)) { TryDelete(f); lastGood.Remove(f); continue; }
+                // A browser tab is never stale: its helper removes the row when the tab closes.
+                if ((now - s.Ts > DayMs && !s.IsBrowser) || IsDead(s, procs)) { TryDelete(f); lastGood.Remove(f); continue; }
                 list.Add(s);
             }
 
@@ -403,6 +409,10 @@ namespace Amberlight
                     Since = Num(d, "since"),
                     Ts = Num(d, "ts"),
                     Pid = Num(d, "pid"),
+                    TabId = Num(d, "tab"),
+                    Browser = Str(d, "browser"),
+                    TabTitle = Str(d, "tabTitle"),
+                    Seen = Str(d, "seen") == "True", // browser tabs: the extension saw you look at the finished reply
                 };
                 if (s.Id.Length == 0) return null;
                 if (s.Project.Length == 0) s.Project = "(unknown project)";
@@ -469,6 +479,7 @@ namespace Amberlight
 
             foreach (var s in list)
             {
+                if (s.IsBrowser) continue; // found by tab when you click it, not by window
                 foreach (var w in codeWins)
                 {
                     int idx = Array.FindIndex(w.Value, x => string.Equals(x.Trim(), s.Project, StringComparison.OrdinalIgnoreCase));
@@ -623,7 +634,8 @@ namespace Amberlight
         {
             if (demo) return;
             if (s.State == "done") { seenAt[s.Id] = s.Ts; s.Seen = true; SaveSeen(); }
-            if (s.Window != IntPtr.Zero && Native.IsWindow(s.Window))
+            if (s.IsBrowser) Log("jump " + s.Project + " (" + s.Browser + "): " + JumpToTab(s));
+            else if (s.Window != IntPtr.Zero && Native.IsWindow(s.Window))
                 Log("jump " + s.Project + " -> 0x" + s.Window.ToInt64().ToString("X") + ": " + Native.Focus(s.Window));
             else if (s.IsVsCode && Directory.Exists(s.ProjectDir))
             {
@@ -639,6 +651,64 @@ namespace Amberlight
             else Log("jump " + s.Project + ": no window found (pid " + s.Pid + ")");
             ApplyStatus();
             Invalidate();
+        }
+
+        // Browser tabs: the helper that wrote the row listens on a pipe and has the extension switch to the tab.
+        string JumpToTab(Session s)
+        {
+            Native.AllowSetForegroundWindow(-1); // we were just clicked, so we can let the browser bring its window forward
+            try
+            {
+                using (var pipe = new NamedPipeClientStream(".", "amberlight-browser-" + s.Pid, PipeDirection.Out))
+                {
+                    pipe.Connect(700);
+                    byte[] line = Encoding.UTF8.GetBytes("{\"cmd\":\"jump\",\"tab\":" + s.TabId + "}\n");
+                    pipe.Write(line, 0, line.Length);
+                }
+            }
+            catch (Exception ex) { return "the browser helper did not answer (" + ex.GetType().Name + ")"; }
+
+            // A browser may only flash its taskbar button. Once the tab has switched, its window carries the
+            // tab's title, so find that window and bring it forward from here as well.
+            var later = new System.Windows.Forms.Timer { Interval = 350 };
+            later.Tick += (o, e) =>
+            {
+                later.Stop();
+                later.Dispose();
+                IntPtr w = BrowserWindow(s);
+                if (w != IntPtr.Zero && Native.GetForegroundWindow() != w)
+                    Log("jump " + s.Project + ": browser window 0x" + w.ToInt64().ToString("X") + ": " + Native.Focus(w));
+            };
+            later.Start();
+            return "asked for tab " + s.TabId;
+        }
+
+        // The browser window whose active tab is this session: owned by an ancestor of the helper, titled "<tab> - <browser>".
+        static IntPtr BrowserWindow(Session s)
+        {
+            if (s.TabTitle.Length == 0) return IntPtr.Zero;
+            var procs = Native.Processes();
+            var family = new HashSet<uint>();
+            uint pid = (uint)s.Pid;
+            for (int depth = 0; depth < 5 && pid != 0 && family.Add(pid); depth++)
+            {
+                ProcInfo p;
+                if (!procs.TryGetValue(pid, out p) || StopAt.Contains(p.Exe.ToLowerInvariant())) { family.Remove(pid); break; }
+                pid = p.Parent;
+            }
+            IntPtr found = IntPtr.Zero;
+            Native.EnumWindows((h, l) =>
+            {
+                uint owner;
+                Native.GetWindowThreadProcessId(h, out owner);
+                if (!family.Contains(owner) || !Native.IsWindowVisible(h)) return true;
+                var sb = new StringBuilder(512);
+                Native.GetWindowText(h, sb, sb.Capacity);
+                if (!sb.ToString().StartsWith(s.TabTitle + " ", StringComparison.Ordinal)) return true;
+                found = h;
+                return false;
+            }, IntPtr.Zero);
+            return found;
         }
 
         void RemoveSession(Session s)
@@ -827,7 +897,8 @@ namespace Amberlight
 
                 string sub = FirstOf(s.Conversation, s.Task);
                 if (s.State == "needs") sub = Join(s.Detail, sub);
-                if (s.Window == IntPtr.Zero && !demo) sub = Join(sub, s.IsVsCode ? "VS Code window not found" : "terminal session");
+                if (s.IsBrowser) sub = Join(sub, s.Browser);
+                else if (s.Window == IntPtr.Zero && !demo) sub = Join(sub, s.IsVsCode ? "VS Code window not found" : "terminal session");
                 TextRenderer.DrawText(g, sub, fSmall, new Rectangle(x, y1 + line1 + S(2), Math.Max(0, xr - x), line2),
                     s.State == "needs" ? Fg : Dim, One);
 
@@ -1056,6 +1127,7 @@ namespace Amberlight
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
