@@ -60,7 +60,9 @@ No admin rights needed. To remove everything: `.\uninstall.ps1`.
   Clear idle sessions, and Quit.
 - The **X** button keeps Amberlight running on the taskbar, so the badge keeps working. Quit is in the right-click
   menu.
-- The window sizes itself to fit every session. You only choose its width.
+- The window sizes itself to fit every session until you resize or snap it. It works with Windows Snap
+  (Win+arrows, snap layouts, drag to an edge); once you set a height, the rows scroll if they don't all fit.
+  Right-click and tick "Fit height to sessions" to go back to automatic.
 
 ## How it works
 

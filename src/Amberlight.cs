@@ -87,6 +87,8 @@ namespace Amberlight
         static readonly Color Divider = Color.FromArgb(52, 52, 56);
         static readonly Color Fg = Color.FromArgb(236, 236, 236);
         static readonly Color Dim = Color.FromArgb(150, 150, 156);
+        static readonly Color PillIdle = Color.FromArgb(66, 68, 74);
+        static readonly Color PillIdleText = Color.FromArgb(206, 206, 212);
         const TextFormatFlags One = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
                                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -102,13 +104,15 @@ namespace Amberlight
         readonly Dictionary<string, string> lastState = new Dictionary<string, string>();
         List<Session> sessions = new List<Session>();
         bool firstScan = true, notifyOn = true, keepOnTop, quitting, flashing, startMin, userResizing;
+        bool autoHeight = true, fitting; // autoHeight: the window grows and shrinks with the session count
+        int fitH = -1, scrollY;          // fitH: the client height FitHeight last set, to tell our resizes from the owner's drags
         readonly bool demo;
         List<Session> demoSessions;
         string appliedSig;
         int hover = -1, dpi = 96;
         float scale = 1f;
         Font fName, fState, fSmall, fHead;
-        int pad, line1, line2, rowH, headH, stripe;
+        int pad, line1, line2, rowH, headH, stripe, pillW, pillH, elapsedW;
         Rectangle? savedBounds;
         ITaskbarList3 taskbar;
         readonly uint taskbarCreatedMsg;
@@ -132,7 +136,7 @@ namespace Amberlight
             ForeColor = Fg;
             DoubleBuffered = true;
             ResizeRedraw = true;
-            MaximizeBox = false;
+            // The maximize box stays on: Windows Snap (Win+arrows, snap layouts, drag to an edge) skips windows without it.
             StartPosition = FormStartPosition.Manual;
             KeyPreview = true;
             Icon = Art.AppIcon();
@@ -169,7 +173,7 @@ namespace Amberlight
             var old = new[] { fName, fState, fSmall, fHead };
             float px = dpi / 72f;
             fName = new Font("Segoe UI Semibold", 14f * px, GraphicsUnit.Pixel);
-            fState = new Font("Segoe UI Semibold", 11f * px, GraphicsUnit.Pixel);
+            fState = new Font("Segoe UI", 11.5f * px, FontStyle.Bold, GraphicsUnit.Pixel);
             fSmall = new Font("Segoe UI", 10.5f * px, GraphicsUnit.Pixel);
             fHead = new Font("Segoe UI Semibold", 11.5f * px, GraphicsUnit.Pixel);
             foreach (var f in old) if (f != null) f.Dispose();
@@ -179,6 +183,10 @@ namespace Amberlight
             line2 = TextRenderer.MeasureText("Ag", fSmall, Size.Empty, TextFormatFlags.NoPadding).Height;
             rowH = pad + line1 + S(2) + line2 + pad;
             headH = TextRenderer.MeasureText("Ag", fHead, Size.Empty, TextFormatFlags.NoPadding).Height + pad * 2;
+            var widest = TextRenderer.MeasureText("NEEDS YOU", fState, Size.Empty, TextFormatFlags.NoPadding);
+            pillW = widest.Width + S(26);
+            pillH = widest.Height + S(10);
+            elapsedW = TextRenderer.MeasureText("23h 59m", fSmall, Size.Empty, TextFormatFlags.NoPadding).Width;
             MinimumSize = new Size(S(420), 0);
             appliedSig = null; // redraw badges at the new size
         }
@@ -191,8 +199,14 @@ namespace Amberlight
             base.OnLoad(e);
             var wa = Screen.PrimaryScreen.WorkingArea;
             var want = new Rectangle(wa.Right - S(600) - S(16), wa.Top + S(16), S(600), headH + rowH * 4);
-            if (savedBounds.HasValue && Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(savedBounds.Value.Location)))
-                want = new Rectangle(savedBounds.Value.Location, new Size(Math.Max(savedBounds.Value.Width, S(560)), want.Height));
+            if (savedBounds.HasValue)
+            {
+                var sb = savedBounds.Value;
+                // Intersection, not Contains: a snapped window's corner sits a few pixels outside the work area.
+                var probe = new Rectangle(sb.X, sb.Y, sb.Width, Math.Max(sb.Height, S(100)));
+                if (Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(probe)))
+                    want = new Rectangle(sb.Location, new Size(sb.Width, autoHeight ? want.Height : sb.Height));
+            }
             Bounds = want;
             int d = Native.DpiOf(Handle);
             if (d != dpi) ApplyDpi(d); // saved position may be on a monitor with different scaling
@@ -207,7 +221,10 @@ namespace Amberlight
             {
                 ApplyDpi((int)(m.WParam.ToInt64() & 0xFFFF));
                 var r = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
-                Native.SetWindowPos(Handle, IntPtr.Zero, r.L, r.T, r.R - r.L, r.B - r.T, 0x0014 /*NOZORDER|NOACTIVATE*/);
+                fitting = true;
+                try { Native.SetWindowPos(Handle, IntPtr.Zero, r.L, r.T, r.R - r.L, r.B - r.T, 0x0014 /*NOZORDER|NOACTIVATE*/); }
+                finally { fitting = false; }
+                if (autoHeight && fitH > 0) fitH = ClientSize.Height; // the rescaled height is still ours, not the owner's
                 FitHeight();
                 ApplyStatus();
                 Invalidate();
@@ -243,16 +260,48 @@ namespace Amberlight
         {
             base.OnResizeEnd(e);
             userResizing = false;
-            FitHeight();
-            SaveIni();
+            // Posted so it runs after the AfterResize for the drag's last size change, and after a snap has settled.
+            BeginInvoke((Action)(() => { FitHeight(); SaveIni(); }));
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            // Height always follows the number of sessions; posted so it runs after a restore finishes.
-            if (WindowState == FormWindowState.Normal && !userResizing && IsHandleCreated)
-                BeginInvoke((Action)FitHeight);
+            // Posted so it runs after a restore or a snap has finished.
+            if (WindowState != FormWindowState.Normal || fitting || !IsHandleCreated) return;
+            bool dragging = userResizing;
+            BeginInvoke((Action)(() => AfterResize(dragging)));
+        }
+
+        void AfterResize(bool dragging)
+        {
+            if (WindowState != FormWindowState.Normal) return;
+            // While the window is snapped Windows owns its size, and auto-fit resumes when it leaves the snap.
+            // Forgetting fitH keeps the size it gets back on leaving from looking like the owner's choice.
+            if (Native.Arranged(Handle)) fitH = -1;
+            // A new height from the owner's own drag (top or bottom edge, a tiling tool's zone) is theirs: keep it.
+            else if (dragging && autoHeight && fitH > 0 && ClientSize.Height != fitH) autoHeight = false;
+            FitHeight();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            int old = scrollY;
+            scrollY -= e.Delta * rowH / 120;
+            ClampScroll();
+            if (scrollY == old) return;
+            hover = RowAt(PointToClient(MousePosition).Y);
+            Invalidate();
+        }
+
+        void ClampScroll()
+        {
+            int max = Math.Max(0, headH + sessions.Count * rowH - ClientSize.Height);
+            int v = Math.Max(0, Math.Min(scrollY, max));
+            if (v == scrollY) return;
+            scrollY = v;
+            Invalidate();
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -604,6 +653,13 @@ namespace Amberlight
             boardMenu = new ContextMenuStrip();
             var show = new ToolStripMenuItem("Show board", null, (s, e) => ShowBoard());
             var top = new ToolStripMenuItem("Keep on top", null, (s, e) => { keepOnTop = !keepOnTop; TopMost = keepOnTop; SaveIni(); });
+            var fit = new ToolStripMenuItem("Fit height to sessions", null, (s, e) =>
+            {
+                autoHeight = !autoHeight;
+                fitH = -1; // forget the old height so the next resize isn't mistaken for the owner's
+                FitHeight();
+                SaveIni();
+            });
             var pop = new ToolStripMenuItem("Pop-up notifications", null, (s, e) => { notifyOn = !notifyOn; SaveIni(); });
             var start = new ToolStripMenuItem("Start with Windows", null, (s, e) => SetStartup(!StartupOn()));
             var seenAll = new ToolStripMenuItem("Mark all finished as seen", null, (s, e) =>
@@ -619,8 +675,8 @@ namespace Amberlight
             });
             var folder = new ToolStripMenuItem("Open status folder", null, (s, e) => Process.Start("explorer.exe", statusDir));
             var quit = new ToolStripMenuItem("Quit Amberlight", null, (s, e) => Quit());
-            boardMenu.Items.AddRange(new ToolStripItem[] { show, new ToolStripSeparator(), top, pop, start, new ToolStripSeparator(), seenAll, clear, folder, new ToolStripSeparator(), quit });
-            boardMenu.Opening += (s, e) => { top.Checked = keepOnTop; pop.Checked = notifyOn; start.Checked = StartupOn(); };
+            boardMenu.Items.AddRange(new ToolStripItem[] { show, new ToolStripSeparator(), top, fit, pop, start, new ToolStripSeparator(), seenAll, clear, folder, new ToolStripSeparator(), quit });
+            boardMenu.Opening += (s, e) => { top.Checked = keepOnTop; fit.Checked = autoHeight; pop.Checked = notifyOn; start.Checked = StartupOn(); };
 
             rowMenu = new ContextMenuStrip();
             var jump = new ToolStripMenuItem("Jump to its window", null, (s, e) => { if (menuSession != null) Jump(menuSession); });
@@ -653,21 +709,34 @@ namespace Amberlight
 
         // ---------- drawing ----------
 
-        // The window is always exactly tall enough for every session (you only choose its width).
+        // Until the owner sizes or snaps the window, it is exactly tall enough for every session.
+        // After that the height is theirs, and the rows scroll if they don't all fit.
         void FitHeight()
         {
             if (WindowState != FormWindowState.Normal || userResizing) return;
-            var wa = Screen.FromControl(this).WorkingArea;
-            int want = Math.Min(headH + Math.Max(1, sessions.Count) * rowH, wa.Height * 9 / 10);
-            if (ClientSize.Height == want) return;
-            ClientSize = new Size(ClientSize.Width, want);
-            if (Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
+            if (autoHeight && !Native.Arranged(Handle))
+            {
+                var wa = Screen.FromControl(this).WorkingArea;
+                int want = Math.Min(headH + Math.Max(1, sessions.Count) * rowH, wa.Height * 9 / 10);
+                if (ClientSize.Height != want)
+                {
+                    fitting = true;
+                    try
+                    {
+                        ClientSize = new Size(ClientSize.Width, want);
+                        if (Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
+                    }
+                    finally { fitting = false; }
+                }
+                fitH = ClientSize.Height;
+            }
+            ClampScroll();
         }
 
         int RowAt(int y)
         {
             if (y < headH) return -1;
-            int i = (y - headH) / rowH;
+            int i = (y - headH + scrollY) / rowH;
             return i < sessions.Count ? i : -1;
         }
 
@@ -719,41 +788,38 @@ namespace Amberlight
             int w = ClientSize.Width;
             int waiting = sessions.Count(s => s.Waiting), working = sessions.Count(s => s.Working);
 
-            var head = new Rectangle(pad, 0, w - pad * 2, headH);
-            Color hc = waiting > 0 ? Amber : working > 0 ? Green : Dim;
-            TextRenderer.DrawText(g, sessions.Count == 0 ? "No sessions yet" : Summary(waiting, working), fHead, head, hc, One);
-            TextRenderer.DrawText(g, "click a row to jump to it", fSmall, head, Dim, One | TextFormatFlags.Right);
-            using (var p = new Pen(Divider)) g.DrawLine(p, 0, headH - 1, w, headH - 1);
-
             if (sessions.Count == 0)
-            {
                 TextRenderer.DrawText(g, "Sessions show up when they start or when you send them a message.", fSmall,
                     new Rectangle(pad, headH, w - pad * 2, rowH), Dim, TextFormatFlags.WordBreak | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                return;
-            }
 
             long now = Now();
             for (int i = 0; i < sessions.Count; i++)
             {
                 var s = sessions[i];
-                var r = new Rectangle(0, headH + i * rowH, w, rowH);
+                var r = new Rectangle(0, headH + i * rowH - scrollY, w, rowH);
+                if (r.Bottom <= headH) continue;
                 if (r.Top > ClientSize.Height) break;
                 Color c = s.Waiting ? Amber : s.Working ? Green : Grey;
                 if (i == hover) using (var b = new SolidBrush(RowHover)) g.FillRectangle(b, r);
                 if (s.Waiting) using (var b = new SolidBrush(Color.FromArgb(28, Amber))) g.FillRectangle(b, r);
                 using (var b = new SolidBrush(c)) g.FillRectangle(b, 0, r.Y, stripe, r.Height);
 
-                string label = s.State == "needs" ? "NEEDS YOU" : s.State == "done" ? (s.Seen ? "idle" : "YOUR TURN")
-                             : s.State == "working" ? "working" : "ready";
+                string label = s.State == "needs" ? "NEEDS YOU" : s.State == "done" ? (s.Seen ? "IDLE" : "YOUR TURN")
+                             : s.State == "working" ? "WORKING" : "READY";
                 string el = Elapsed(now - s.Since);
                 int y1 = r.Y + pad;
                 int xr = w - pad;
-                int elW = TextRenderer.MeasureText(g, el, fSmall, Size.Empty, TextFormatFlags.NoPadding).Width;
-                TextRenderer.DrawText(g, el, fSmall, new Rectangle(xr - elW, y1, elW, line1), Dim, One);
-                xr -= elW + pad;
-                int lbW = TextRenderer.MeasureText(g, label, fState, Size.Empty, TextFormatFlags.NoPadding).Width;
-                TextRenderer.DrawText(g, label, fState, new Rectangle(xr - lbW, y1, lbW, line1), c, One);
-                xr -= lbW + pad;
+                TextRenderer.DrawText(g, el, fSmall, new Rectangle(xr - elapsedW, r.Y, elapsedW, rowH), Dim, One | TextFormatFlags.Right);
+                xr -= elapsedW + pad;
+                // The state is a solid pill, the same size and place on every row, so one look down the column reads them all.
+                var pill = new Rectangle(xr - pillW, r.Y + (rowH - pillH) / 2, pillW, pillH);
+                bool lit = s.Waiting || s.Working;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var path = Art.RoundRect(pill, pillH / 2f))
+                using (var b = new SolidBrush(lit ? c : PillIdle)) g.FillPath(b, path);
+                g.SmoothingMode = SmoothingMode.Default;
+                TextRenderer.DrawText(g, label, fState, pill, lit ? Bg : PillIdleText, One | TextFormatFlags.HorizontalCenter);
+                xr -= pillW + pad;
 
                 int x = stripe + pad;
                 TextRenderer.DrawText(g, s.Project, fName, new Rectangle(x, y1, Math.Max(0, xr - x), line1),
@@ -762,11 +828,21 @@ namespace Amberlight
                 string sub = FirstOf(s.Conversation, s.Task);
                 if (s.State == "needs") sub = Join(s.Detail, sub);
                 if (s.Window == IntPtr.Zero && !demo) sub = Join(sub, s.IsVsCode ? "VS Code window not found" : "terminal session");
-                TextRenderer.DrawText(g, sub, fSmall, new Rectangle(x, y1 + line1 + S(2), w - x - pad, line2),
+                TextRenderer.DrawText(g, sub, fSmall, new Rectangle(x, y1 + line1 + S(2), Math.Max(0, xr - x), line2),
                     s.State == "needs" ? Fg : Dim, One);
 
                 using (var p = new Pen(Divider)) g.DrawLine(p, stripe, r.Bottom - 1, w, r.Bottom - 1);
             }
+
+            // The header goes on last, over any row that has scrolled up underneath it.
+            using (var b = new SolidBrush(Bg)) g.FillRectangle(b, 0, 0, w, headH);
+            var head = new Rectangle(pad, 0, w - pad * 2, headH);
+            Color hc = waiting > 0 ? Amber : working > 0 ? Green : Dim;
+            bool cut = headH + sessions.Count * rowH > ClientSize.Height;
+            TextRenderer.DrawText(g, sessions.Count == 0 ? "No sessions yet" : Summary(waiting, working), fHead, head, hc, One);
+            TextRenderer.DrawText(g, cut ? "scroll to see all " + sessions.Count : "click a row to jump to it", fSmall, head, Dim,
+                One | TextFormatFlags.Right);
+            using (var p = new Pen(Divider)) g.DrawLine(p, 0, headH - 1, w, headH - 1);
         }
 
         static string Elapsed(long ms)
@@ -799,10 +875,15 @@ namespace Amberlight
                 string v;
                 if (d.TryGetValue("notify", out v)) notifyOn = v != "0";
                 if (d.TryGetValue("top", out v)) keepOnTop = v == "1";
-                int x, y, wd;
+                int x, y, wd, ht = 0;
                 if (d.TryGetValue("x", out v) && int.TryParse(v, out x) && d.TryGetValue("y", out v) && int.TryParse(v, out y)
                     && d.TryGetValue("w", out v) && int.TryParse(v, out wd))
-                    savedBounds = new Rectangle(x, y, Math.Max(wd, S(380)), 0);
+                {
+                    if (d.TryGetValue("h", out v)) int.TryParse(v, out ht);
+                    savedBounds = new Rectangle(x, y, Math.Max(wd, S(380)), Math.Max(ht, 0));
+                    // fit=0: the owner chose the height (or had the window snapped), so it comes back at that size.
+                    if (d.TryGetValue("fit", out v) && v == "0" && ht > 0) autoHeight = false;
+                }
             }
             catch { }
         }
@@ -843,7 +924,8 @@ namespace Amberlight
                 var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
                 File.WriteAllLines(iniPath, new[]
                 {
-                    "x=" + b.X, "y=" + b.Y, "w=" + b.Width,
+                    "x=" + b.X, "y=" + b.Y, "w=" + b.Width, "h=" + b.Height,
+                    "fit=" + (autoHeight && !(IsHandleCreated && Native.Arranged(Handle)) ? "1" : "0"),
                     "top=" + (keepOnTop ? "1" : "0"), "notify=" + (notifyOn ? "1" : "0"),
                 });
             }
@@ -906,7 +988,7 @@ namespace Amberlight
             }
         }
 
-        static GraphicsPath RoundRect(RectangleF r, float rad)
+        public static GraphicsPath RoundRect(RectangleF r, float rad)
         {
             var p = new GraphicsPath();
             float d = rad * 2;
@@ -985,6 +1067,14 @@ namespace Amberlight
         [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern int GetSystemMetricsForDpi(int i, uint dpi);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] static extern bool IsWindowArranged(IntPtr h);
+
+        // True while Windows Snap holds the window in a layout zone. The export exists from Windows 10 1903 on.
+        public static bool Arranged(IntPtr h)
+        {
+            try { return IsWindowArranged(h); }
+            catch (EntryPointNotFoundException) { return false; }
+        }
 
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 
