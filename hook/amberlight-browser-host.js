@@ -1,5 +1,5 @@
 // Amberlight browser helper: the browser extension starts this (native messaging) and tells it what each
-// Claude or Gemini tab is doing. It writes one status file per tab, in the same format as amberlight-hook.js,
+// AI chat tab (Claude, ChatGPT, Gemini, Grok...) is doing. It writes one status file per tab, in the same format as amberlight-hook.js,
 // and passes "jump to this tab" requests from the Amberlight app back to the extension.
 // stdout belongs to the browser: never print to it.
 // Copyright (c) 2026 Lodebek Computer Services LLC. MIT License.
@@ -59,7 +59,7 @@ function handle(msg) {
 
   const rec = {
     session: 'browser-' + process.pid + '-' + msg.tab,
-    project: msg.site === 'Gemini' ? 'Gemini' : 'Claude',
+    project: oneLine(msg.site).slice(0, 24) || 'Chat', // Claude, ChatGPT, Gemini, Grok...
     projectDir: '',
     entry: 'browser',
     pid: process.pid, // this helper: when the browser goes, so does it, and the app drops the rows
@@ -73,6 +73,7 @@ function handle(msg) {
     browser,
     tabTitle: oneLine(msg.tabTitle).slice(0, 300),
     seen: t.seen,
+    why: oneLine(msg.why).slice(0, 200), // the Stop button the extension saw, when "working": for tracing a wrong state
   };
   const text = JSON.stringify(rec);
   if (text === t.written) return;

@@ -1,15 +1,37 @@
 {
   "manifest_version": 3,
   "name": "Amberlight for browser chats",
-  "version": "1.0.0",
-  "description": "Tells the Amberlight taskbar app whether your Claude and Gemini tabs are working or waiting on you, and lets it jump to them.",
+  "version": "1.1.1",
+  "description": "Tells the Amberlight taskbar app whether your AI chat tabs (Claude, ChatGPT, Gemini, Grok, Copilot and others) are working or waiting on you, and lets it jump to them.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy46gxIJ265ilVsAT4FVxa2LNES4I9WerwKLLoEswGRgQWKjbvsSc5eZLU4MTlB1rt3in1jTf2CRP8smrpatOs6gwYBvyT3vmXKwmpdSc5Dbnv7zpF+C9U+hB+q/dUcpnwaFsZtaq6cow/xIauL2OxIVrPYQV9hbYRidwyQ0CGjrFOPY6PkO+BuHVbLALLNAtLqcORSglpZZ4fMBQlKR7jMfudF/jUIMGMwinUpCQ7VX6F+r0Z/9t5mokbZeN7UX99Fooa7YxJ8qJPNcZKMIM6jhUAE1TGUiHvRdxzY+9PYjFyjk+Gd+ivIk1KXUpKguJLQThFYTaBE89fy+AhZUpGQIDAQAB",
   "permissions": ["nativeMessaging", "scripting"],
-  "host_permissions": ["https://claude.ai/*", "https://gemini.google.com/*"],
+  "host_permissions": [
+    "https://claude.ai/*",
+    "https://chatgpt.com/*",
+    "https://gemini.google.com/*",
+    "https://grok.com/*",
+    "https://copilot.microsoft.com/*",
+    "https://copilot.com/*",
+    "https://www.perplexity.ai/*",
+    "https://chat.deepseek.com/*",
+    "https://chat.mistral.ai/*",
+    "https://www.meta.ai/*"
+  ],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     {
-      "matches": ["https://claude.ai/*", "https://gemini.google.com/*"],
+      "matches": [
+        "https://claude.ai/*",
+        "https://chatgpt.com/*",
+        "https://gemini.google.com/*",
+        "https://grok.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://copilot.com/*",
+        "https://www.perplexity.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://chat.mistral.ai/*",
+        "https://www.meta.ai/*"
+      ],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

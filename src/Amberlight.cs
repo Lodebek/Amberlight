@@ -76,7 +76,7 @@ namespace Amberlight
         public bool Waiting { get { return State == "needs" || (State == "done" && !Seen); } }
         public bool Working { get { return State == "working"; } }
         public bool IsVsCode { get { return (Entry ?? "").IndexOf("vscode", StringComparison.OrdinalIgnoreCase) >= 0; } }
-        // A Claude or Gemini tab, reported by the browser extension through amberlight-browser-host.js (that is Pid).
+        // An AI chat tab in a browser, reported by the browser extension through amberlight-browser-host.js (that is Pid).
         public bool IsBrowser { get { return Entry == "browser"; } }
         public long TabId;
         public string Browser = "", TabTitle = "";

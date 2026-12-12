@@ -3,8 +3,9 @@
 'use strict';
 
 const HOST = 'com.lodebek.amberlight';
-const SITES = ['https://claude.ai/*', 'https://gemini.google.com/*'];
-const isOurs = (url) => /^https:\/\/(claude\.ai|gemini\.google\.com)\//.test(url || '');
+const SITES = chrome.runtime.getManifest().host_permissions; // the one list of chat sites: manifest.json
+const HOSTS = new Set(SITES.map((p) => new URL(p.replace('/*', '/')).hostname));
+const isOurs = (url) => { try { return HOSTS.has(new URL(url).hostname); } catch (e) { return false; } };
 
 let port = null;
 let connectedAt = 0;
@@ -60,7 +61,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || msg.type !== 'state' || !sender.tab || sender.frameId) return;
   send({
     type: 'tab', tab: sender.tab.id, win: sender.tab.windowId,
-    site: msg.site, title: msg.title, tabTitle: msg.tabTitle, busy: !!msg.busy, focused: !!msg.focused,
+    site: msg.site, title: msg.title, tabTitle: msg.tabTitle, busy: !!msg.busy, why: msg.why || '', focused: !!msg.focused,
   });
 });
 

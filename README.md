@@ -17,7 +17,7 @@ Amberlight puts one button on your taskbar:
 
 Click the button for the list: one row per session with the project, what it's doing, how long it's been in that
 state, and the chat title. **Click a row to bring that session's VS Code or terminal window to the front.**
-With the optional browser extension, your claude.ai and Gemini tabs are on the list too.
+With the optional browser extension, your AI chat tabs (Claude, ChatGPT, Gemini, Grok and others) are on the list too.
 
 ![Amberlight showing seven Claude Code sessions: three waiting, three working, one idle](docs/screenshot.png)
 
@@ -43,10 +43,13 @@ If PowerShell refuses to run the script, use `powershell -ExecutionPolicy Bypass
 
 To try it first without installing anything: `.\build.ps1`, then `.\bin\Amberlight.exe --demo`.
 
-### Claude and Gemini tabs in your browser (optional)
+### AI chat tabs in your browser (optional)
 
-Amberlight can also list your claude.ai and Gemini tabs: green while a reply is being written, amber when it
-finishes in a tab you aren't looking at. Clicking the row brings that browser window forward on that tab.
+Amberlight can also list your browser chats: green while a reply is being written, amber when it finishes in a tab
+you aren't looking at. Clicking the row brings that browser window forward on that tab.
+
+Sites: Claude, ChatGPT, Gemini, Grok (grok.com), Perplexity and Meta AI. Copilot, DeepSeek and Mistral are included
+on a best guess: their pages could not be checked without an account, so tell us if a row stays on "ready".
 
 After running the installer, in Chrome, Edge or Brave: open the extensions page (`chrome://extensions`), turn on
 **Developer mode**, choose **Load unpacked** and pick `%LOCALAPPDATA%\Amberlight\extension`. Do this once in each
@@ -96,17 +99,17 @@ VS Code sessions are matched to their window by the folder name in the window ti
 walking up from the `claude` process to the window that hosts it (Windows Terminal or a classic console). If a
 session's `claude` process goes away without saying goodbye, its row disappears on its own.
 
-Browser tabs work the same way from the other side. The extension's content script watches each claude.ai and
-Gemini tab for the Stop button that both sites show while a reply is being written. It passes "busy" or "not busy"
-and the tab title to `amberlight-browser-host.js`, a helper the browser starts (native messaging), which writes the
-same kind of status file. When you click a row, the app asks that helper, and the extension switches to the tab.
+Browser tabs work the same way from the other side. The extension's content script watches each chat tab for the
+Stop button these sites show while a reply is being written. It passes "busy" or "not busy" and the tab title to
+`amberlight-browser-host.js`, a helper the browser starts (native messaging), which writes the same kind of status
+file. When you click a row, the app asks that helper, and the extension switches to the tab.
 
 ### Privacy
 
 Nothing leaves your PC. Amberlight makes no network calls and never reads your conversations. To label each row,
 the hook saves the project folder, the session's state, and the first 160 characters of your most recent prompt, in
 `%LOCALAPPDATA%\Amberlight\status\`. Those files are deleted when a session ends. The browser extension runs only
-on claude.ai and gemini.google.com, and saves only the tab's title and whether a reply is being written.
+on the chat sites listed in its `manifest.json`, and saves only the tab's title and whether a reply is being written.
 
 ## Limits
 
@@ -123,7 +126,7 @@ on claude.ai and gemini.google.com, and saves only the tab's title and whether a
 |---|---|
 | `src/Amberlight.cs` | The app (one file, C# 5, WinForms) |
 | `hook/amberlight-hook.js` | The Claude Code hook |
-| `extension/` | The browser extension for Claude and Gemini tabs (Chrome, Edge, Brave) |
+| `extension/` | The browser extension for AI chat tabs (Chrome, Edge, Brave) |
 | `hook/amberlight-browser-host.js` | The helper the extension talks to |
 | `install/settings.js` | Adds and removes the hooks in your Claude Code settings |
 | `build.ps1`, `install.ps1`, `uninstall.ps1` | Build, install, remove |

@@ -62,6 +62,6 @@ Start-Process $exe
 Amberlight is running from $appDir.
 - Right-click its taskbar button and choose 'Pin to taskbar'.
 - Claude Code sessions show up the next time they do something (send any message).
-- For Claude and Gemini tabs in Chrome, Edge or Brave: open the browser's extensions page, turn on
+- For AI chat tabs (Claude, ChatGPT, Gemini, Grok...) in Chrome, Edge or Brave: open the browser's extensions page, turn on
   Developer mode, choose 'Load unpacked' and pick $extDir
 "@
