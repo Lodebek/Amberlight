@@ -18,6 +18,7 @@ Amberlight puts one button on your taskbar:
 Click the button for the list: one row per session with the project, what it's doing, how long it's been in that
 state, and the chat title. **Click a row to bring that session's VS Code or terminal window to the front.**
 With the optional browser extension, your AI chat tabs (Claude, ChatGPT, Gemini, Grok and others) are on the list too.
+Conversations in Google's Antigravity are listed with nothing to set up.
 
 ![Amberlight showing seven Claude Code sessions: three waiting, three working, one idle](docs/screenshot.png)
 
@@ -54,6 +55,12 @@ on a best guess: their pages could not be checked without an account, so tell us
 After running the installer, in Chrome, Edge or Brave: open the extensions page (`chrome://extensions`), turn on
 **Developer mode**, choose **Load unpacked** and pick `%LOCALAPPDATA%\Amberlight\extension`. Do this once in each
 browser profile you chat in. Tabs that are already open show up straight away.
+
+### Google Antigravity (nothing to install)
+
+While Antigravity is open, each conversation that moved in the last day gets a row named "Antigravity" with the
+conversation's title: green while the agent works, amber when it replies and hands back to you, or when it asks you
+a question. Clicking the row brings the Antigravity window forward.
 
 ### What the installer does
 
@@ -104,12 +111,21 @@ Stop button these sites show while a reply is being written. It passes "busy" or
 `amberlight-browser-host.js`, a helper the browser starts (native messaging), which writes the same kind of status
 file. When you click a row, the app asks that helper, and the extension switches to the tab.
 
+Antigravity needs no hook. It appends each step of a conversation to
+`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` as the step finishes, and the app reads
+the end of that file when it changes. The newest step decides the row: your request or a tool step means working,
+a reply with nothing more to run means your turn, and a reply that asks a question means needs you. The title comes
+from `~/.gemini/antigravity/annotations/<id>.pbtxt`. This layout is not documented by Google and was worked out
+from Antigravity 2.39 on Windows, so a later version may change it.
+
 ### Privacy
 
-Nothing leaves your PC. Amberlight makes no network calls and never reads your conversations. To label each row,
-the hook saves the project folder, the session's state, and the first 160 characters of your most recent prompt, in
-`%LOCALAPPDATA%\Amberlight\status\`. Those files are deleted when a session ends. The browser extension runs only
+Nothing leaves your PC. Amberlight makes no network calls and never reads your Claude conversations. To label each
+row, the hook saves the project folder, the session's state, and the first 160 characters of your most recent prompt,
+in `%LOCALAPPDATA%\Amberlight\status\`. Those files are deleted when a session ends. The browser extension runs only
 on the chat sites listed in its `manifest.json`, and saves only the tab's title and whether a reply is being written.
+For Antigravity the app reads the last 128 KB of each recent transcript, in memory only, and keeps the state, the
+title and the first 160 characters of your latest request. It writes nothing to Antigravity's folders.
 
 ## Limits
 
@@ -119,6 +135,9 @@ on the chat sites listed in its `manifest.json`, and saves only the tab's title 
   has no hook for the moment you approve.
 - Browser tabs show working and finished only, not "needs you". A tab the browser has put to sleep to save memory
   drops off the list until you open it again.
+- Antigravity: clicking brings up its window, not the conversation, because every conversation shares one window.
+  A request to approve a command is not in the transcript, so the row stays green while the agent waits for that.
+  An agent you stop part-way stays green until nothing has been written for 15 minutes, then turns grey.
 
 ## Files
 

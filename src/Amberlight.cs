@@ -80,7 +80,14 @@ namespace Amberlight
         public bool IsBrowser { get { return Entry == "browser"; } }
         public long TabId;
         public string Browser = "", TabTitle = "";
+        // A conversation in Google's Antigravity, read from the transcript the app keeps (no hook, no status file).
+        public bool IsAntigravity { get { return Entry == "antigravity"; } }
+        public bool Shown;      // Antigravity: its window is showing this conversation, not another one
+        public bool TurnStart;  // Antigravity: Since is when you sent the request, not just the newest step
+        public Session Copy() { return (Session)MemberwiseClone(); }
     }
+
+    class Transcript { public long Length; public DateTime Written; public Session Parsed; }
 
     class Board : Form
     {
@@ -99,8 +106,13 @@ namespace Amberlight
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "Amberlight";
         const long DayMs = 24L * 3600 * 1000;
+        const long QuietMs = 15L * 60 * 1000; // Antigravity: "working" with nothing written for this long has stopped
+        static readonly string AntigravityDir =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity");
 
         readonly string home, statusDir, iniPath, seenPath;
+        readonly Dictionary<string, Transcript> transcripts = new Dictionary<string, Transcript>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, long> hidden = new Dictionary<string, long>(); // Antigravity rows you removed, until they move again
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly NotifyIcon tray = new NotifyIcon();
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -352,6 +364,7 @@ namespace Amberlight
                 if ((now - s.Ts > DayMs && !s.IsBrowser) || IsDead(s, procs)) { TryDelete(f); lastGood.Remove(f); continue; }
                 list.Add(s);
             }
+            ScanAntigravity(list, procs);
 
             MatchWindows(list, procs);
             IntPtr fg = Native.GetForegroundWindow();
@@ -361,7 +374,7 @@ namespace Amberlight
                 if (s.State != "done") continue;
                 long at;
                 if (seenAt.TryGetValue(s.Id, out at) && at == s.Ts) s.Seen = true;
-                else if (s.Window != IntPtr.Zero && s.Window == fg) { seenAt[s.Id] = s.Ts; s.Seen = true; seenChanged = true; }
+                else if (Looking(s, fg)) { seenAt[s.Id] = s.Ts; s.Seen = true; seenChanged = true; }
             }
             if (seenChanged) SaveSeen();
 
@@ -426,6 +439,174 @@ namespace Amberlight
             }
         }
 
+        // You are looking at this session: its window is in front. Antigravity has one window for every
+        // conversation, so there it also has to be the conversation on show.
+        static bool Looking(Session s, IntPtr fg)
+        {
+            return s.Window != IntPtr.Zero && s.Window == fg && (!s.IsAntigravity || s.Shown);
+        }
+
+        // ---------- Antigravity ----------
+
+        // Antigravity appends each step of a conversation to brain\<id>\.system_generated\logs\transcript.jsonl
+        // as the step finishes. The newest step says where the conversation stands, so there is nothing to
+        // install: the rows are there while the app is open, for conversations that moved in the last day.
+        void ScanAntigravity(List<Session> list, Dictionary<uint, ProcInfo> procs)
+        {
+            string brain = Path.Combine(AntigravityDir, "brain");
+            bool open = procs.Values.Any(p => p.Exe.Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase));
+            string[] dirs = null;
+            if (open) try { dirs = Directory.GetDirectories(brain); } catch { }
+            if (dirs == null) { transcripts.Clear(); return; }
+
+            var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            DateTime utc = DateTime.UtcNow;
+            foreach (var dir in dirs)
+            {
+                string f = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+                long length, quiet;
+                DateTime written;
+                try
+                {
+                    var fi = new FileInfo(f);
+                    if (!fi.Exists) continue;
+                    length = fi.Length;
+                    written = fi.LastWriteTimeUtc;
+                    quiet = (long)(utc - written).TotalMilliseconds;
+                }
+                catch { continue; }
+                if (quiet > DayMs) continue;
+                live.Add(f);
+
+                Transcript t;
+                if (!transcripts.TryGetValue(f, out t)) transcripts[f] = t = new Transcript { Length = -1 };
+                if (t.Length != length || t.Written != written)
+                {
+                    var p = ReadTranscript(f, Path.GetFileName(dir));
+                    if (p != null)
+                    {
+                        // A long turn can push the request out of the part we read: keep what we had of it.
+                        if (!p.TurnStart && p.Working && t.Parsed != null && t.Parsed.Working) p.Since = t.Parsed.Since;
+                        if (p.Task.Length == 0 && t.Parsed != null) p.Task = t.Parsed.Task;
+                        t.Parsed = p;
+                        t.Length = length;
+                        t.Written = written;
+                    }
+                }
+                if (t.Parsed == null) continue;
+
+                var s = t.Parsed.Copy(); // the scan fills in the window and "seen" on its own copy
+                if (s.Working && quiet > QuietMs) s.State = "ready"; // stopped part-way, or the app was closed on it
+                long at;
+                if (hidden.TryGetValue(s.Id, out at))
+                {
+                    if (at == s.Ts) continue;
+                    hidden.Remove(s.Id);
+                }
+                list.Add(s);
+            }
+            foreach (var k in transcripts.Keys.Where(k => !live.Contains(k)).ToList()) transcripts.Remove(k);
+        }
+
+        // Reads the end of a transcript, newest step first, until it knows the state and what was asked.
+        Session ReadTranscript(string f, string id)
+        {
+            try
+            {
+                string text;
+                using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    const int Tail = 128 * 1024; // a step is one line, at most some 15 KB
+                    bool cut = fs.Length > Tail;
+                    if (cut) fs.Seek(-Tail, SeekOrigin.End);
+                    using (var r = new StreamReader(fs, Encoding.UTF8)) text = r.ReadToEnd();
+                    if (cut) text = text.Substring(text.IndexOf('\n') + 1); // drop the line we landed in the middle of
+                }
+
+                var s = new Session { Id = "antigravity-" + id, Project = "Antigravity", Entry = "antigravity", FilePath = "", Detail = "", Task = "" };
+                var lines = text.Split('\n');
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    if (lines[i].Trim().Length == 0) continue;
+                    Dictionary<string, object> d;
+                    try { d = json.Deserialize<Dictionary<string, object>>(lines[i]); } catch { continue; } // still being written
+                    if (d == null) continue;
+                    string source = Str(d, "source"), type = Str(d, "type");
+                    bool yours = source.StartsWith("USER", StringComparison.Ordinal);
+                    long at = Millis(Str(d, "created_at"));
+
+                    if (s.State == null)
+                    {
+                        if (source == "SYSTEM") continue; // notes to the model: the step before says where things stand
+                        if (yours) s.State = "working";
+                        else if (type == "PLANNER_RESPONSE")
+                        {
+                            var tools = ToolNames(d);
+                            if (tools.Count == 0) s.State = "done"; // a reply with nothing more to run: your turn
+                            else if (tools.Contains("ask_question")) { s.State = "needs"; s.Detail = "Has a question for you"; }
+                            else s.State = "working";
+                        }
+                        else s.State = "working"; // a tool ran, or is running: the model picks it up next
+                        s.Ts = s.Since = at;
+                    }
+                    if (!yours) continue;
+                    // The request that started this turn: what the row says it is about, and how long it has run.
+                    s.Task = Plain(Str(d, "content"));
+                    if (s.State == "working" && at > 0) { s.Since = at; s.TurnStart = true; }
+                    break;
+                }
+                if (s.State == null) return null;
+                s.Conversation = AntigravityTitle(id);
+                return s;
+            }
+            catch { return null; } // mid-write, or gone: the next scan tries again
+        }
+
+        static List<string> ToolNames(Dictionary<string, object> step)
+        {
+            var names = new List<string>();
+            object v;
+            var calls = step.TryGetValue("tool_calls", out v) ? v as System.Collections.IEnumerable : null;
+            if (calls == null || v is string) return names;
+            foreach (var c in calls)
+            {
+                var call = c as Dictionary<string, object>;
+                if (call != null) names.Add(Str(call, "name"));
+            }
+            return names;
+        }
+
+        // "2026-12-13T18:53:11Z" -> milliseconds since 1970, like every other time here.
+        static long Millis(string iso)
+        {
+            DateTime t;
+            if (!DateTime.TryParse(iso, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out t)) return 0;
+            return (long)(t - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+        }
+
+        // A request arrives wrapped in tags (<USER_REQUEST> and others): keep the words, on one line.
+        static string Plain(string s)
+        {
+            s = System.Text.RegularExpressions.Regex.Replace(s ?? "", @"</?[A-Za-z_][A-Za-z0-9_\-]*>", " ");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " ").Trim();
+            return s.Length > 160 ? s.Substring(0, 160) : s;
+        }
+
+        // The name Antigravity gave the conversation, from annotations\<id>.pbtxt (title:"...").
+        static string AntigravityTitle(string id)
+        {
+            try
+            {
+                string text;
+                using (var fs = new FileStream(Path.Combine(AntigravityDir, "annotations", id + ".pbtxt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var r = new StreamReader(fs, Encoding.UTF8)) text = r.ReadToEnd();
+                var m = System.Text.RegularExpressions.Regex.Match(text, "title:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                return m.Success ? m.Groups[1].Value.Replace("\\\"", "\"").Replace("\\\\", "\\").Trim() : "";
+            }
+            catch { return ""; } // not named yet
+        }
+
         static string Str(Dictionary<string, object> d, string k)
         {
             object v;
@@ -477,9 +658,32 @@ namespace Amberlight
                 .Select(w => new KeyValuePair<IntPtr, string[]>(w.Key, w.Value.Split(new[] { " - ", " — " }, StringSplitOptions.None)))
                 .ToList();
 
+            // Antigravity shows every conversation in one window, titled with the start of the one on show
+            // ("Open Source Android Remot...").
+            var agyWins = byPid.Where(kv => { ProcInfo p; return procs.TryGetValue(kv.Key, out p) && p.Exe.Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase); })
+                .SelectMany(kv => kv.Value).ToList();
+            int agyRows = list.Count(x => x.IsAntigravity);
+
             foreach (var s in list)
             {
                 if (s.IsBrowser) continue; // found by tab when you click it, not by window
+                if (s.IsAntigravity)
+                {
+                    foreach (var w in agyWins)
+                    {
+                        string shown = w.Value.TrimEnd('.', (char)0x2026 /* ellipsis */, ' ');
+                        if (shown.Length == 0 || !s.Conversation.StartsWith(shown, StringComparison.OrdinalIgnoreCase)) continue;
+                        s.Window = w.Key;
+                        s.Shown = true;
+                        break;
+                    }
+                    if (s.Window == IntPtr.Zero && agyWins.Count > 0)
+                    {
+                        s.Window = agyWins[0].Key;
+                        s.Shown = agyRows == 1 && s.Conversation.Length == 0; // the only one, and not named yet
+                    }
+                    continue;
+                }
                 foreach (var w in codeWins)
                 {
                     int idx = Array.FindIndex(w.Value, x => string.Equals(x.Trim(), s.Project, StringComparison.OrdinalIgnoreCase));
@@ -526,7 +730,7 @@ namespace Amberlight
 
         void Announce(List<Session> fresh, IntPtr fg)
         {
-            var show = fresh.Where(s => s.Window == IntPtr.Zero || s.Window != fg).ToList();
+            var show = fresh.Where(s => !Looking(s, fg)).ToList();
             if (show.Count == 0) return; // you are already looking at it
             if (fg != Handle) Flash(true);
             if (!notifyOn) return;
@@ -713,9 +917,17 @@ namespace Amberlight
 
         void RemoveSession(Session s)
         {
+            Forget(s);
+            Scan();
+        }
+
+        // Takes a row off the list. An Antigravity row has no status file to delete: it stays away until
+        // the conversation moves again.
+        void Forget(Session s)
+        {
+            if (s.IsAntigravity) { hidden[s.Id] = s.Ts; return; }
             TryDelete(s.FilePath);
             lastGood.Remove(s.FilePath);
-            Scan();
         }
 
         void BuildMenus()
@@ -740,7 +952,7 @@ namespace Amberlight
             });
             var clear = new ToolStripMenuItem("Clear idle sessions", null, (s, e) =>
             {
-                foreach (var x in sessions.Where(x => x.State == "ready" || (x.State == "done" && x.Seen)).ToList()) TryDelete(x.FilePath);
+                foreach (var x in sessions.Where(x => x.State == "ready" || (x.State == "done" && x.Seen)).ToList()) Forget(x);
                 Scan();
             });
             var folder = new ToolStripMenuItem("Open status folder", null, (s, e) => Process.Start("explorer.exe", statusDir));
@@ -898,6 +1110,7 @@ namespace Amberlight
                 string sub = FirstOf(s.Conversation, s.Task);
                 if (s.State == "needs") sub = Join(s.Detail, sub);
                 if (s.IsBrowser) sub = Join(sub, s.Browser);
+                else if (s.IsAntigravity) sub = Join(FirstOf(sub, "Untitled conversation"), s.Window == IntPtr.Zero ? "window not found" : "");
                 else if (s.Window == IntPtr.Zero && !demo) sub = Join(sub, s.IsVsCode ? "VS Code window not found" : "terminal session");
                 TextRenderer.DrawText(g, sub, fSmall, new Rectangle(x, y1 + line1 + S(2), Math.Max(0, xr - x), line2),
                     s.State == "needs" ? Fg : Dim, One);
