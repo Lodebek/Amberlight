@@ -73,6 +73,7 @@ namespace Amberlight
         public IntPtr Window;            // the VS Code window showing this project, if found
         public string Conversation = ""; // active tab title in that window (usually the Claude chat)
         public bool Seen;                // finished, and you have looked at its window since
+        public bool Asks;                // finished on a question to you (Detail holds it): looking is not answering
         public bool Waiting { get { return State == "needs" || (State == "done" && !Seen); } }
         public bool Working { get { return State == "working"; } }
         public bool IsVsCode { get { return (Entry ?? "").IndexOf("vscode", StringComparison.OrdinalIgnoreCase) >= 0; } }
@@ -84,6 +85,8 @@ namespace Amberlight
         public bool IsAntigravity { get { return Entry == "antigravity"; } }
         public bool Shown;      // Antigravity: its window is showing this conversation, not another one
         public bool TurnStart;  // Antigravity: Since is when you sent the request, not just the newest step
+        public DateTime Recent; // Antigravity: when the conversation last moved or was opened
+        public string Asked = ""; // Antigravity: the tool the agent last asked to run, when no step has come of it yet
         public Session Copy() { return (Session)MemberwiseClone(); }
     }
 
@@ -107,12 +110,16 @@ namespace Amberlight
         const string RunName = "Amberlight";
         const long DayMs = 24L * 3600 * 1000;
         const long QuietMs = 15L * 60 * 1000; // Antigravity: "working" with nothing written for this long has stopped
+        const long ApproveMs = 10 * 1000;     // Antigravity: a tool that has not started this long after being asked for
+        const long ApproveSlowMs = 90 * 1000; // the same, for the tools that take their time (web, images, subagents)
+        static readonly string[] SlowTools = { "search_web", "read_url_content", "webview_browser", "generate_image", "invoke_subagent", "manage_subagents", "schedule" };
         static readonly string AntigravityDir =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity");
 
         readonly string home, statusDir, iniPath, seenPath;
         readonly Dictionary<string, Transcript> transcripts = new Dictionary<string, Transcript>(StringComparer.OrdinalIgnoreCase);
-        readonly Dictionary<string, long> hidden = new Dictionary<string, long>(); // Antigravity rows you removed, until they move again
+        readonly Dictionary<string, long> hidden = new Dictionary<string, long>(); // an Antigravity row you removed, until it moves again
+        readonly HashSet<string> offBoard = new HashSet<string>(); // Antigravity conversations that are not the one on show
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly NotifyIcon tray = new NotifyIcon();
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -129,7 +136,7 @@ namespace Amberlight
         int hover = -1, dpi = 96;
         float scale = 1f;
         Font fName, fState, fSmall, fHead;
-        int pad, line1, line2, rowH, headH, stripe, pillW, pillH, elapsedW;
+        int pad, vpad, line1, line2, topH, rowH, headH, stripe, pillW, pillH, elapsedW;
         Rectangle? savedBounds;
         ITaskbarList3 taskbar;
         readonly uint taskbarCreatedMsg;
@@ -198,7 +205,9 @@ namespace Amberlight
             stripe = S(7);
             line1 = TextRenderer.MeasureText("Ag", fName, Size.Empty, TextFormatFlags.NoPadding).Height;
             line2 = TextRenderer.MeasureText("Ag", fSmall, Size.Empty, TextFormatFlags.NoPadding).Height;
-            rowH = pad + line1 + S(2) + line2 + pad;
+            topH = line1 + S(2) + line2;            // name and title, with the state and the time beside them
+            vpad = S(8);                            // three lines a row: keep the rows close, so more of them fit
+            rowH = vpad + topH + S(2) + line2 + vpad; // and under those, across the whole row, what you last asked
             headH = TextRenderer.MeasureText("Ag", fHead, Size.Empty, TextFormatFlags.NoPadding).Height + pad * 2;
             var widest = TextRenderer.MeasureText("NEEDS YOU", fState, Size.Empty, TextFormatFlags.NoPadding);
             pillW = widest.Width + S(26);
@@ -359,9 +368,11 @@ namespace Amberlight
             {
                 var s = Read(f);
                 if (s == null) continue;
-                // Drop sessions that are a day stale, or whose claude process is gone (window closed, crash).
-                // A browser tab is never stale: its helper removes the row when the tab closes.
-                if ((now - s.Ts > DayMs && !s.IsBrowser) || IsDead(s, procs)) { TryDelete(f); lastGood.Remove(f); continue; }
+                // Drop a session whose claude process is gone (window closed, crash). One that is still running
+                // stays however long it has sat idle: it is open, so it is listed. Only a session with no
+                // process on record goes by age. A browser tab's helper removes its row when the tab closes.
+                bool stale = now - s.Ts > DayMs && !s.IsBrowser && (s.Pid <= 0 || procs.Count == 0);
+                if (stale || IsDead(s, procs)) { TryDelete(f); lastGood.Remove(f); continue; }
                 list.Add(s);
             }
             ScanAntigravity(list, procs);
@@ -374,8 +385,26 @@ namespace Amberlight
                 if (s.State != "done") continue;
                 long at;
                 if (seenAt.TryGetValue(s.Id, out at) && at == s.Ts) s.Seen = true;
-                else if (Looking(s, fg)) { seenAt[s.Id] = s.Ts; s.Seen = true; seenChanged = true; }
+                // A reply that ends on a question stays "needs you" until you answer it (or mark it seen yourself):
+                // having its window in front is how the question got missed.
+                else if (!s.Asks && Looking(s, fg)) { seenAt[s.Id] = s.Ts; s.Seen = true; seenChanged = true; }
             }
+            // Antigravity has one window and shows one conversation in it, so a click can only ever bring up
+            // that one. It gets the only row; MatchWindows marked it. The others are not listed.
+            offBoard.Clear();
+            list.RemoveAll(s =>
+            {
+                if (!s.IsAntigravity) return false;
+                long at;
+                bool gone = !s.Shown;
+                if (hidden.TryGetValue(s.Id, out at))
+                {
+                    if (at == s.Ts) gone = true; // you removed this row, and nothing has happened in it since
+                    else hidden.Remove(s.Id);
+                }
+                if (gone) offBoard.Add(s.Id);
+                return gone;
+            });
             if (seenChanged) SaveSeen();
 
             var fresh = new List<Session>();
@@ -417,6 +446,7 @@ namespace Amberlight
                     ProjectDir = Str(d, "projectDir"),
                     State = Str(d, "state"),
                     Detail = Str(d, "detail"),
+                    Asks = Str(d, "asks") == "True",
                     Task = Str(d, "task"),
                     Entry = Str(d, "entry"),
                     Since = Num(d, "since"),
@@ -450,7 +480,8 @@ namespace Amberlight
 
         // Antigravity appends each step of a conversation to brain\<id>\.system_generated\logs\transcript.jsonl
         // as the step finishes. The newest step says where the conversation stands, so there is nothing to
-        // install: the rows are there while the app is open, for conversations that moved in the last day.
+        // install. This collects the conversations that moved or were opened in the last day; MatchWindows
+        // picks the one on show from them, and Scan drops the rest.
         void ScanAntigravity(List<Session> list, Dictionary<uint, ProcInfo> procs)
         {
             string brain = Path.Combine(AntigravityDir, "brain");
@@ -475,7 +506,9 @@ namespace Amberlight
                     quiet = (long)(utc - written).TotalMilliseconds;
                 }
                 catch { continue; }
-                if (quiet > DayMs) continue;
+                bool old = quiet > DayMs; // long finished, whatever its last step says
+                DateTime opened = Opened(Path.GetFileName(dir));
+                if (old && (utc - opened).TotalMilliseconds > DayMs) continue;
                 live.Add(f);
 
                 Transcript t;
@@ -496,16 +529,31 @@ namespace Amberlight
                 if (t.Parsed == null) continue;
 
                 var s = t.Parsed.Copy(); // the scan fills in the window and "seen" on its own copy
-                if (s.Working && quiet > QuietMs) s.State = "ready"; // stopped part-way, or the app was closed on it
-                long at;
-                if (hidden.TryGetValue(s.Id, out at))
+                if (old) { s.Seen = s.State == "done"; if (!s.Seen) s.State = "ready"; }
+                else if (s.Working && s.Asked.Length > 0 && quiet > (SlowTools.Contains(s.Asked) ? ApproveSlowMs : ApproveMs))
                 {
-                    if (at == s.Ts) continue;
-                    hidden.Remove(s.Id);
+                    // The agent asked to run a tool and nothing has come of it. A tool that runs writes its step
+                    // within a second or two, so this one has not started: Antigravity is showing you a prompt to
+                    // allow it. The prompt itself is not in the transcript, which is why this goes by the silence.
+                    s.State = "needs";
+                    s.Detail = "Waiting for you to allow " + s.Asked;
                 }
+                else if (s.Working && quiet > QuietMs) s.State = "ready"; // stopped part-way, or the app was closed on it
+                s.Recent = written > opened ? written : opened;
                 list.Add(s);
             }
             foreach (var k in transcripts.Keys.Where(k => !live.Contains(k)).ToList()) transcripts.Remove(k);
+        }
+
+        // Antigravity rewrites annotations\<id>.pbtxt when you open a conversation (it holds the time you last did).
+        static DateTime Opened(string id)
+        {
+            try
+            {
+                var fi = new FileInfo(Path.Combine(AntigravityDir, "annotations", id + ".pbtxt"));
+                return fi.Exists ? fi.LastWriteTimeUtc : DateTime.MinValue;
+            }
+            catch { return DateTime.MinValue; }
         }
 
         // Reads the end of a transcript, newest step first, until it knows the state and what was asked.
@@ -542,9 +590,14 @@ namespace Amberlight
                         else if (type == "PLANNER_RESPONSE")
                         {
                             var tools = ToolNames(d);
-                            if (tools.Count == 0) s.State = "done"; // a reply with nothing more to run: your turn
+                            if (tools.Count == 0)
+                            {
+                                s.State = "done"; // a reply with nothing more to run: your turn
+                                s.Detail = Question(Str(d, "content"));
+                                s.Asks = s.Detail.Length > 0;
+                            }
                             else if (tools.Contains("ask_question")) { s.State = "needs"; s.Detail = "Has a question for you"; }
-                            else s.State = "working";
+                            else { s.State = "working"; s.Asked = tools[0]; } // the newest line: none of these has finished yet
                         }
                         else s.State = "working"; // a tool ran, or is running: the model picks it up next
                         s.Ts = s.Since = at;
@@ -583,6 +636,26 @@ namespace Amberlight
             if (!DateTime.TryParse(iso, System.Globalization.CultureInfo.InvariantCulture,
                     System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out t)) return 0;
             return (long)(t - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+        }
+
+        // The question a reply ends on, or "" when it ends on a statement. The same test as the hook's: code and
+        // links are left out, and only the end of the reply counts.
+        static string Question(string reply)
+        {
+            var rx = System.Text.RegularExpressions.RegexOptions.None;
+            string text = System.Text.RegularExpressions.Regex.Replace(reply ?? "", @"```[\s\S]*?```", " ", rx);
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"`[^`\n]*`", " ");
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"https?://\S+", " ");
+            string tail = text.Length > 600 ? text.Substring(text.Length - 600) : text;
+            int end = tail.LastIndexOf('?');
+            if (end < 0) return "";
+            string before = tail.Substring(0, end);
+            int start = Math.Max(Math.Max(before.LastIndexOf(". ", StringComparison.Ordinal), before.LastIndexOf("! ", StringComparison.Ordinal)),
+                                 Math.Max(before.LastIndexOf("? ", StringComparison.Ordinal), before.LastIndexOf('\n')));
+            string q = System.Text.RegularExpressions.Regex.Replace(tail.Substring(start + 1, end - start), @"\s+", " ").Trim();
+            q = System.Text.RegularExpressions.Regex.Replace(q, @"^[\s#>*\-\d.)]+", "").Replace("**", "");
+            if (q.Length > 160) q = q.Substring(0, 160);
+            return q.Length > 0 ? q : "Asked you a question";
         }
 
         // A request arrives wrapped in tags (<USER_REQUEST> and others): keep the words, on one line.
@@ -659,10 +732,9 @@ namespace Amberlight
                 .ToList();
 
             // Antigravity shows every conversation in one window, titled with the start of the one on show
-            // ("Open Source Android Remot...").
+            // ("Fix the login page redire...").
             var agyWins = byPid.Where(kv => { ProcInfo p; return procs.TryGetValue(kv.Key, out p) && p.Exe.Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase); })
                 .SelectMany(kv => kv.Value).ToList();
-            int agyRows = list.Count(x => x.IsAntigravity);
 
             foreach (var s in list)
             {
@@ -677,11 +749,7 @@ namespace Amberlight
                         s.Shown = true;
                         break;
                     }
-                    if (s.Window == IntPtr.Zero && agyWins.Count > 0)
-                    {
-                        s.Window = agyWins[0].Key;
-                        s.Shown = agyRows == 1 && s.Conversation.Length == 0; // the only one, and not named yet
-                    }
+                    if (s.Window == IntPtr.Zero && agyWins.Count > 0) s.Window = agyWins[0].Key;
                     continue;
                 }
                 foreach (var w in codeWins)
@@ -694,6 +762,41 @@ namespace Amberlight
                 }
                 if (s.Window == IntPtr.Zero && !s.IsVsCode && s.Pid > 0) FindHostWindow(s, procs, byPid);
             }
+
+            // Every VS Code window has a row, also one whose session has not reported yet (no message sent
+            // since the hooks went in, or its status file is gone): you can still see it and jump to it.
+            var taken = new HashSet<IntPtr>(list.Where(x => x.Window != IntPtr.Zero).Select(x => x.Window));
+            var profiles = new HashSet<string>(codeWins.Where(w => w.Value.Length >= 4).Select(w => w.Value[w.Value.Length - 2].Trim()), StringComparer.OrdinalIgnoreCase);
+            foreach (var w in codeWins)
+            {
+                if (taken.Contains(w.Key)) continue;
+                // "<tab> - <folder> - <profile> - Visual Studio Code", where the tab and the profile can be missing
+                var parts = w.Value.Select(x => x.Trim()).ToList();
+                if (parts.Count > 1 && parts[parts.Count - 1].EndsWith("Visual Studio Code", StringComparison.OrdinalIgnoreCase)) parts.RemoveAt(parts.Count - 1);
+                if (parts.Count > 1 && (parts.Count > 2 || profiles.Contains(parts[parts.Count - 1]))) parts.RemoveAt(parts.Count - 1);
+                string folder = parts[parts.Count - 1];
+                parts.RemoveAt(parts.Count - 1);
+                list.Add(new Session { Id = "vscode-window-" + folder.ToLowerInvariant(), Project = folder, Entry = "claude-vscode", State = "ready",
+                                       FilePath = "", Detail = "", Task = "", Conversation = string.Join(" - ", parts), Window = w.Key });
+            }
+
+            // One Antigravity conversation is on show. If two titles start the same way, it is the one opened last.
+            var agy = list.Where(x => x.IsAntigravity).ToList();
+            Session on = agy.Where(x => x.Shown).OrderByDescending(x => x.Recent).FirstOrDefault();
+            if (on == null && agyWins.Count > 0)
+            {
+                // The window title matches nothing we know. A conversation Antigravity has not named yet cannot
+                // be told by its title, so take the newest of those; failing that, show the window as it is.
+                on = agy.Where(x => x.Conversation.Length == 0).OrderByDescending(x => x.Recent).FirstOrDefault();
+                if (on == null)
+                {
+                    on = new Session { Id = "antigravity-window", Project = "Antigravity", Entry = "antigravity", State = "ready",
+                                       FilePath = "", Detail = "", Task = "", Conversation = agyWins[0].Value, Window = agyWins[0].Key };
+                    list.Add(on);
+                }
+            }
+            foreach (var x in agy) x.Shown = x == on;
+            if (on != null) on.Shown = true;
         }
 
         static void FindHostWindow(Session s, Dictionary<uint, ProcInfo> procs, Dictionary<uint, List<KeyValuePair<IntPtr, string>>> byPid)
@@ -837,7 +940,7 @@ namespace Amberlight
         void Jump(Session s)
         {
             if (demo) return;
-            if (s.State == "done") { seenAt[s.Id] = s.Ts; s.Seen = true; SaveSeen(); }
+            if (s.State == "done" && !s.Asks) { seenAt[s.Id] = s.Ts; s.Seen = true; SaveSeen(); }
             if (s.IsBrowser) Log("jump " + s.Project + " (" + s.Browser + "): " + JumpToTab(s));
             else if (s.Window != IntPtr.Zero && Native.IsWindow(s.Window))
                 Log("jump " + s.Project + " -> 0x" + s.Window.ToInt64().ToString("X") + ": " + Native.Focus(s.Window));
@@ -1086,15 +1189,16 @@ namespace Amberlight
                 if (s.Waiting) using (var b = new SolidBrush(Color.FromArgb(28, Amber))) g.FillRectangle(b, r);
                 using (var b = new SolidBrush(c)) g.FillRectangle(b, 0, r.Y, stripe, r.Height);
 
-                string label = s.State == "needs" ? "NEEDS YOU" : s.State == "done" ? (s.Seen ? "IDLE" : "YOUR TURN")
+                bool asking = s.State == "done" && s.Asks && !s.Seen;
+                string label = s.State == "needs" || asking ? "NEEDS YOU" : s.State == "done" ? (s.Seen ? "IDLE" : "YOUR TURN")
                              : s.State == "working" ? "WORKING" : "READY";
-                string el = Elapsed(now - s.Since);
-                int y1 = r.Y + pad;
+                string el = s.Since > 0 ? Elapsed(now - s.Since) : "";
+                int y1 = r.Y + vpad;
                 int xr = w - pad;
-                TextRenderer.DrawText(g, el, fSmall, new Rectangle(xr - elapsedW, r.Y, elapsedW, rowH), Dim, One | TextFormatFlags.Right);
+                TextRenderer.DrawText(g, el, fSmall, new Rectangle(xr - elapsedW, y1, elapsedW, topH), Dim, One | TextFormatFlags.Right);
                 xr -= elapsedW + pad;
                 // The state is a solid pill, the same size and place on every row, so one look down the column reads them all.
-                var pill = new Rectangle(xr - pillW, r.Y + (rowH - pillH) / 2, pillW, pillH);
+                var pill = new Rectangle(xr - pillW, y1 + (topH - pillH) / 2, pillW, pillH);
                 bool lit = s.Waiting || s.Working;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var path = Art.RoundRect(pill, pillH / 2f))
@@ -1106,14 +1210,25 @@ namespace Amberlight
                 int x = stripe + pad;
                 TextRenderer.DrawText(g, s.Project, fName, new Rectangle(x, y1, Math.Max(0, xr - x), line1),
                     s.Waiting || s.Working ? Fg : Dim, One);
+                // Beside the name, the app the session lives in: a folder name alone does not say where to look.
+                string where = s.IsBrowser ? s.Browser : s.IsAntigravity ? "" : s.IsVsCode ? "VS Code" : "Terminal";
+                int nameW = TextRenderer.MeasureText(g, s.Project, fName, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
+                int xw = x + nameW + S(12);
+                if (where.Length > 0 && xw < xr)
+                    TextRenderer.DrawText(g, where, fSmall, new Rectangle(xw, y1, xr - xw, line1), Dim, One);
 
                 string sub = FirstOf(s.Conversation, s.Task);
                 if (s.State == "needs") sub = Join(s.Detail, sub);
-                if (s.IsBrowser) sub = Join(sub, s.Browser);
-                else if (s.IsAntigravity) sub = Join(FirstOf(sub, "Untitled conversation"), s.Window == IntPtr.Zero ? "window not found" : "");
-                else if (s.Window == IntPtr.Zero && !demo) sub = Join(sub, s.IsVsCode ? "VS Code window not found" : "terminal session");
+                if (s.IsAntigravity) sub = FirstOf(sub, "Untitled conversation");
+                if (s.Window == IntPtr.Zero && !demo && !s.IsBrowser) sub = Join(sub, "window not found");
                 TextRenderer.DrawText(g, sub, fSmall, new Rectangle(x, y1 + line1 + S(2), Math.Max(0, xr - x), line2),
                     s.State == "needs" ? Fg : Dim, One);
+
+                // The title of a chat is a few words. Your latest request says more, and gets the full width.
+                string asked = s.Conversation.Length > 0 && s.Task != s.Conversation && !s.Task.StartsWith("<", StringComparison.Ordinal) ? s.Task : "";
+                // When the session is the one asking, its question takes that line, in full brightness.
+                TextRenderer.DrawText(g, asking ? s.Detail : asked, fSmall, new Rectangle(x, y1 + topH + S(2), Math.Max(0, w - pad - x), line2),
+                    asking ? Fg : Dim, One);
 
                 using (var p = new Pen(Divider)) g.DrawLine(p, stripe, r.Bottom - 1, w, r.Bottom - 1);
             }
@@ -1194,6 +1309,7 @@ namespace Amberlight
             try
             {
                 var live = new HashSet<string>(sessions.Select(s => s.Id));
+                live.UnionWith(offBoard); // off the board, but still there: forgetting one would turn it amber again
                 foreach (var k in seenAt.Keys.Where(k => sessions.Count > 0 && !live.Contains(k)).ToList()) seenAt.Remove(k);
                 File.WriteAllLines(seenPath, seenAt.Select(kv => kv.Key + " " + kv.Value));
             }

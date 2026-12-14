@@ -58,9 +58,22 @@ browser profile you chat in. Tabs that are already open show up straight away.
 
 ### Google Antigravity (nothing to install)
 
-While Antigravity is open, each conversation that moved in the last day gets a row named "Antigravity" with the
-conversation's title: green while the agent works, amber when it replies and hands back to you, or when it asks you
-a question. Clicking the row brings the Antigravity window forward.
+While Antigravity is open it has one row, named "Antigravity", for the conversation on show in its window: green
+while the agent works, amber when it replies and hands back to you, or when it asks you a question. Antigravity
+shows one conversation at a time, so that is the only one a click can bring up, and the only one listed. Open
+another conversation and the row follows you. Clicking the row brings the Antigravity window forward.
+
+### Questions wait until you answer
+
+A reply that ends by asking you something ("Shall I push this to GitHub?") is not finished business. Its row says
+NEEDS YOU, with the question on it, and stays amber until you type an answer in that session, even after you have
+had its window in front. A finished reply that asks nothing turns grey once you have looked at it. Right-click a
+row and choose "Mark as seen" to dismiss a question you do not mean to answer. This covers Claude Code sessions
+and Antigravity, not browser tabs.
+
+Every open VS Code window has a row, whether or not its session has reported anything yet, and each row names the
+app it lives in (VS Code, Terminal, or the browser) beside the project name. The third line of a row is the start
+of your latest request there.
 
 ### What the installer does
 
@@ -120,9 +133,11 @@ from Antigravity 2.39 on Windows, so a later version may change it.
 
 ### Privacy
 
-Nothing leaves your PC. Amberlight makes no network calls and never reads your Claude conversations. To label each
-row, the hook saves the project folder, the session's state, and the first 160 characters of your most recent prompt,
-in `%LOCALAPPDATA%\Amberlight\status\`. Those files are deleted when a session ends. The browser extension runs only
+Nothing leaves your PC. Amberlight makes no network calls. To label each row, the hook saves the project folder,
+the session's state, and the first 160 characters of your most recent prompt, in
+`%LOCALAPPDATA%\Amberlight\status\`. When a session stops, the hook also looks at the end of its last reply (handed
+to it by Claude Code, or read from the end of the session's transcript) to see whether it ends on a question, and
+saves that question, up to 160 characters. Those files are deleted when a session ends. The browser extension runs only
 on the chat sites listed in its `manifest.json`, and saves only the tab's title and whether a reply is being written.
 For Antigravity the app reads the last 128 KB of each recent transcript, in memory only, and keeps the state, the
 title and the first 160 characters of your latest request. It writes nothing to Antigravity's folders.
@@ -133,10 +148,18 @@ title and the first 160 characters of your latest request. It writes nothing to 
 - Two VS Code windows open on folders with the same name: clicking goes to the first one.
 - After you approve a permission prompt, the row stays amber until that tool finishes running, because Claude Code
   has no hook for the moment you approve.
+- The test for a question is the last 600 characters of the reply, code and links left out, containing a "?".
+  A question asked earlier in a long reply is missed, and a closing "Anything else?" counts as one.
 - Browser tabs show working and finished only, not "needs you". A tab the browser has put to sleep to save memory
   drops off the list until you open it again.
-- Antigravity: clicking brings up its window, not the conversation, because every conversation shares one window.
-  A request to approve a command is not in the transcript, so the row stays green while the agent waits for that.
+- Antigravity: only the conversation on show is listed. One still running in the background has no row until you
+  open it. The app tells which one is on show from the window title, which Antigravity cuts to 25 characters: if
+  two titles start the same way it takes the one opened last, and for a conversation with no name yet it takes the
+  newest unnamed one.
+  A prompt to allow a tool (write a file, run a command) is not in the transcript. The app goes by the silence:
+  when the agent has asked for a tool and no step has come of it for 10 seconds (90 for web and image tools), the
+  row turns to NEEDS YOU, "Waiting for you to allow write_file". A tool that is just slow to start looks the same
+  until its step arrives.
   An agent you stop part-way stays green until nothing has been written for 15 minutes, then turns grey.
 
 ## Files

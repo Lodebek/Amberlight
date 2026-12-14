@@ -32,6 +32,11 @@ function handle(ev) {
 
   let state;
   let detail = '';
+  let asks = false;
+  // A prompt that is a subagent's report or a task notice is not you typing: it answers nothing.
+  const typed = name === 'UserPromptSubmit' && !/^\s*(<|Another Claude session sent a message)/.test(ev.prompt || '');
+  // A question you have not answered yet stays open through turns that such prompts start.
+  const carry = name === 'UserPromptSubmit' ? !typed && !!(prev && ((prev.state === 'done' && prev.asks) || prev.carry)) : !!(prev && prev.carry);
   switch (name) {
     case 'SessionStart': state = 'ready'; break;
     case 'UserPromptSubmit':
@@ -52,7 +57,14 @@ function handle(ev) {
       detail = msg || 'Needs you';
       break;
     }
-    case 'Stop': state = 'done'; break;
+    case 'Stop': {
+      // A reply that ends by asking you something is not finished business: the row waits on you until you answer.
+      state = 'done';
+      detail = question(ev);
+      if (!detail && carry) detail = (prev && prev.question) || 'Asked you a question';
+      asks = !!detail;
+      break;
+    }
     default: return;
   }
 
@@ -68,7 +80,10 @@ function handle(ev) {
     pid: process.ppid, // the claude process (hooks run in exec form, no shell in between)
     state,
     detail,
-    task: name === 'UserPromptSubmit' ? oneLine(ev.prompt).slice(0, 160) : (prev && prev.task) || '',
+    asks,
+    carry,
+    question: asks ? detail : carry ? (prev && prev.question) || '' : '', // kept so a carried question can be shown again
+    task: typed ? oneLine(ev.prompt).slice(0, 160) : (prev && prev.task) || '',
     since: prev && prev.state === state ? prev.since : started,
     ts: started,
     event: name,
@@ -85,6 +100,51 @@ function handle(ev) {
 }
 
 function oneLine(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+
+// The question a reply ends on, or '' when it ends on a statement. Code and links are left out of the search,
+// and only the end of the reply counts: a question half-way up, already followed by the answer, is not one.
+function question(ev) {
+  let text = typeof ev.last_assistant_message === 'string' ? ev.last_assistant_message : '';
+  if (!text) text = lastReply(ev.transcript_path);
+  text = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/https?:\/\/\S+/g, ' ');
+  const tail = text.slice(-600);
+  const end = tail.lastIndexOf('?');
+  if (end < 0) return '';
+  const before = tail.slice(0, end);
+  const start = Math.max(before.lastIndexOf('. '), before.lastIndexOf('! '), before.lastIndexOf('? '), before.lastIndexOf('\n'));
+  const q = oneLine(tail.slice(start + 1, end + 1)).replace(/^[\s#>*\-\d.)]+/, '').replace(/\*\*/g, '');
+  return q.slice(0, 160) || 'Asked you a question';
+}
+
+// The text of the reply that just ended, from the end of the session's transcript.
+function lastReply(file) {
+  try {
+    if (!file) return '';
+    const fd = fs.openSync(file, 'r');
+    let text;
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, 256 * 1024);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      text = buf.toString('utf8');
+    } finally { fs.closeSync(fd); }
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let e;
+      try { e = JSON.parse(lines[i]); } catch (x) { continue; } // the line the read started in, or one being written
+      if (!e || e.isSidechain || !e.message) continue;
+      const c = e.message.content;
+      if (e.type === 'assistant' && Array.isArray(c)) {
+        const said = c.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n');
+        if (said.trim()) return said;
+      } else if (e.type === 'user' && (typeof c === 'string' || (Array.isArray(c) && c.some((b) => b && b.type === 'text')))) {
+        return ''; // back at the prompt that started the turn: no reply text in it
+      }
+    }
+  } catch (x) { /* unreadable: say nothing */ }
+  return '';
+}
 
 function logError(e) {
   try {
