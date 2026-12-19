@@ -86,7 +86,8 @@ namespace Amberlight
         public bool Shown;      // Antigravity: its window is showing this conversation, not another one
         public bool TurnStart;  // Antigravity: Since is when you sent the request, not just the newest step
         public DateTime Recent; // Antigravity: when the conversation last moved or was opened
-        public string Asked = ""; // Antigravity: the tool the agent last asked to run, when no step has come of it yet
+        public string Asked = ""; // Antigravity: what the agent asked to run that has not come back yet ("" when nothing is owed)
+        public bool AskedSlow;    // every tool still owed is one of the slow ones, so the silence may just be it working
         public Session Copy() { return (Session)MemberwiseClone(); }
     }
 
@@ -530,11 +531,11 @@ namespace Amberlight
 
                 var s = t.Parsed.Copy(); // the scan fills in the window and "seen" on its own copy
                 if (old) { s.Seen = s.State == "done"; if (!s.Seen) s.State = "ready"; }
-                else if (s.Working && s.Asked.Length > 0 && quiet > (SlowTools.Contains(s.Asked) ? ApproveSlowMs : ApproveMs))
+                else if (s.Working && s.Asked.Length > 0 && quiet > (s.AskedSlow ? ApproveSlowMs : ApproveMs))
                 {
-                    // The agent asked to run a tool and nothing has come of it. A tool that runs writes its step
-                    // within a second or two, so this one has not started: Antigravity is showing you a prompt to
-                    // allow it. The prompt itself is not in the transcript, which is why this goes by the silence.
+                    // The agent asked to run tools and at least one has not come back. A tool that runs writes its
+                    // step within a second or two, so this one has not started: Antigravity is showing you a prompt
+                    // to allow it. The prompt itself is not in the transcript, which is why this goes by the silence.
                     s.State = "needs";
                     s.Detail = "Waiting for you to allow " + s.Asked;
                 }
@@ -573,6 +574,11 @@ namespace Amberlight
 
                 var s = new Session { Id = "antigravity-" + id, Project = "Antigravity", Entry = "antigravity", FilePath = "", Detail = "", Task = "" };
                 var lines = text.Split('\n');
+                // Tool steps that came back after the newest reply that asked for tools. A reply asks for several
+                // at once and each writes its own line as it finishes, so the newest line being a finished tool
+                // does not mean they all ran: the ones that need your go-ahead are still owed. -1: not counting.
+                int back = -1;
+                bool running = false; // one of them is running right now (a command writes a RUNNING line as it starts)
                 for (int i = lines.Length - 1; i >= 0; i--)
                 {
                     if (lines[i].Trim().Length == 0) continue;
@@ -597,10 +603,24 @@ namespace Amberlight
                                 s.Asks = s.Detail.Length > 0;
                             }
                             else if (tools.Contains("ask_question")) { s.State = "needs"; s.Detail = "Has a question for you"; }
-                            else { s.State = "working"; s.Asked = tools[0]; } // the newest line: none of these has finished yet
+                            else { s.State = "working"; Owed(s, tools, 0); } // the newest line: none of these has finished yet
                         }
-                        else s.State = "working"; // a tool ran, or is running: the model picks it up next
+                        else
+                        {
+                            s.State = "working"; // a tool ran, or is running: the model picks it up next
+                            back = 0;
+                        }
                         s.Ts = s.Since = at;
+                    }
+                    if (back >= 0 && !yours && source != "SYSTEM" && type != "SYSTEM_MESSAGE" && type != "CHECKPOINT")
+                    {
+                        if (type == "PLANNER_RESPONSE")
+                        {
+                            if (!running) Owed(s, ToolNames(d), back);
+                            back = -1;
+                        }
+                        else if (Str(d, "status") == "RUNNING") running = true;
+                        else back++;
                     }
                     if (!yours) continue;
                     // The request that started this turn: what the row says it is about, and how long it has run.
@@ -613,6 +633,20 @@ namespace Amberlight
                 return s;
             }
             catch { return null; } // mid-write, or gone: the next scan tries again
+        }
+
+        // Sets what a reply's tools still owe: nothing when as many steps came back as were asked for.
+        static void Owed(Session s, List<string> tools, int back)
+        {
+            int left = tools.Count - back;
+            if (left <= 0) return;
+            int slow = tools.Count(t => SlowTools.Contains(t));
+            s.AskedSlow = left <= slow; // the ones still out could all be slow tools at work
+            // Which ones are still out is not recorded. update_focus never needs a go-ahead, so it is not one of them.
+            var names = tools.Where(t => t != "update_focus" && (s.AskedSlow || !SlowTools.Contains(t))).Distinct().ToList();
+            if (names.Count == 0) names = tools.Distinct().ToList();
+            string what = names.Count == 1 ? names[0] : "a tool";
+            s.Asked = tools.Count == 1 ? what : what + " (" + left + " of " + tools.Count + " not started)";
         }
 
         static List<string> ToolNames(Dictionary<string, object> step)

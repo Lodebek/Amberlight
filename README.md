@@ -158,8 +158,10 @@ title and the first 160 characters of your latest request. It writes nothing to 
   newest unnamed one.
   A prompt to allow a tool (write a file, run a command) is not in the transcript. The app goes by the silence:
   when the agent has asked for a tool and no step has come of it for 10 seconds (90 for web and image tools), the
-  row turns to NEEDS YOU, "Waiting for you to allow write_file". A tool that is just slow to start looks the same
-  until its step arrives.
+  row turns to NEEDS YOU, "Waiting for you to allow write_file". A reply can ask for several tools at once: the
+  app counts the steps that came back, and if some are still owed after the same silence the row says "Waiting
+  for you to allow a tool (4 of 5 not started)". A tool that is just slow to start looks the same until its step
+  arrives.
   An agent you stop part-way stays green until nothing has been written for 15 minutes, then turns grey.
 
 ## Files
