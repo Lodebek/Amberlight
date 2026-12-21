@@ -1,4 +1,4 @@
-// Amberlight: passes tab states from content.js to the helper that Amberlight installs, and switches to a tab
+// Amberlight: passes tab states from content.js to the helper that Amberlight installs, and switches to, or closes, a tab
 // when Amberlight asks. Copyright (c) 2026 Lodebek Computer Services LLC. MIT License.
 'use strict';
 
@@ -49,7 +49,12 @@ async function askTabsToReport() {
 }
 
 async function onHelperMessage(msg) {
-  if (!msg || msg.cmd !== 'jump') return;
+  if (!msg) return;
+  if (msg.cmd === 'close') {
+    try { await chrome.tabs.remove(msg.tab); } catch (e) { /* the tab is gone */ }
+    return;
+  }
+  if (msg.cmd !== 'jump') return;
   try {
     const tab = await chrome.tabs.update(msg.tab, { active: true });
     const win = await chrome.windows.get(tab.windowId);

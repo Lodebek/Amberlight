@@ -1,6 +1,6 @@
 // Amberlight browser helper: the browser extension starts this (native messaging) and tells it what each
 // AI chat tab (Claude, ChatGPT, Gemini, Grok...) is doing. It writes one status file per tab, in the same format as amberlight-hook.js,
-// and passes "jump to this tab" requests from the Amberlight app back to the extension.
+// and passes "jump to this tab" and "close this tab" requests from the Amberlight app back to the extension.
 // stdout belongs to the browser: never print to it.
 // Copyright (c) 2026 Lodebek Computer Services LLC. MIT License.
 'use strict';
@@ -112,6 +112,7 @@ const server = net.createServer((sock) => {
     try {
       const req = JSON.parse(line.slice(0, end));
       if (req.cmd === 'jump' && Number.isInteger(req.tab)) sendToExtension({ cmd: 'jump', tab: req.tab });
+      else if (req.cmd === 'close' && Number.isInteger(req.tab)) sendToExtension({ cmd: 'close', tab: req.tab });
     } catch (e) { logError(e); }
     sock.end();
   });

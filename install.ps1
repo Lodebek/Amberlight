@@ -21,6 +21,14 @@ $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $node) { throw 'Node.js is required (it runs the hook). Install it from https://nodejs.org, then run this again.' }
 
 # Replace a running copy.
+# Ask a running copy to exit cleanly first (an old copy ignores --quit), then force-stop what is left.
+if (Test-Path $exe) {
+    $asked = @(Get-Process Amberlight -ErrorAction SilentlyContinue)
+    if ($asked.Count) {
+        Start-Process $exe -ArgumentList '--quit' -Wait
+        foreach ($p in $asked) { [void]$p.WaitForExit(4000) }
+    }
+}
 Get-Process Amberlight -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 500
 

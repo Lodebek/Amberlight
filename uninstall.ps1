@@ -5,6 +5,15 @@ removes the start-with-Windows entry and the browser helper's registry entries, 
 $ErrorActionPreference = 'Stop'
 $appDir = Join-Path $env:LOCALAPPDATA 'Amberlight'
 
+$exe = Join-Path $appDir 'Amberlight.exe'
+# Ask a running copy to exit cleanly first (an old copy ignores --quit), then force-stop what is left.
+if (Test-Path $exe) {
+    $asked = @(Get-Process Amberlight -ErrorAction SilentlyContinue)
+    if ($asked.Count) {
+        Start-Process $exe -ArgumentList '--quit' -Wait
+        foreach ($p in $asked) { [void]$p.WaitForExit(4000) }
+    }
+}
 Get-Process Amberlight -ErrorAction SilentlyContinue | Stop-Process -Force
 
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source

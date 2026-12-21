@@ -8,19 +8,25 @@ Running six or eight Claude Code sessions at once is great until you lose track 
 ago, one has been sitting on a permission prompt, and you're tiling windows across a 4K screen trying to work out
 which is which.
 
-Amberlight puts one button on your taskbar:
+Amberlight puts a thin **strip** along the top or bottom edge of a screen, with one chip for every session:
 
-- **Amber, with a count**, when any session is waiting on you: a permission prompt, a question, a plan to review,
-  or a finished turn.
-- **Green** while they're all working.
+- **Amber**, when a session is waiting on you: a permission prompt, a question, a plan to review, or a finished
+  turn you have not looked at.
+- **A green dot** while a session is working.
+- A **count** at the left ("3 waiting"), and on each amber chip the start of what it is waiting for.
 - A **Windows notification** the moment a session starts waiting. Click it to jump straight to that session.
 
-Click the button for the list: one row per session with the project, what it's doing, how long it's been in that
-state, and the chat title. **Click a row to bring that session's VS Code or terminal window to the front.**
-With the optional browser extension, your AI chat tabs (Claude, ChatGPT, Gemini, Grok and others) are on the list too.
+**Click a chip to bring that session's VS Code or terminal window to the front.** Rest the mouse on a chip for the
+full detail: the project, what it's doing, how long it's been in that state, and the chat title. The strip is
+about 30 pixels tall (58 when the chips need a second row), and other windows stop short of it, so it takes very
+little of the screen.
+With the optional browser extension, your AI chat tabs (Claude, ChatGPT, Gemini, Grok and others) are on it too.
 Conversations in Google's Antigravity are listed with nothing to set up.
 
-![Amberlight showing seven sessions in VS Code, a terminal, Chrome and Antigravity: three waiting, three working, one idle](docs/screenshot.png)
+There is also a fuller view, the list: one tall row per session. Open it from the menu ("Show the full list") or
+by clicking Amberlight's taskbar button, which shows an amber badge with the count.
+
+![The full list: seven sessions in VS Code, a terminal, Chrome and Antigravity: three waiting, three working, one idle](docs/screenshot.png)
 
 > Not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 
@@ -35,7 +41,8 @@ cd Amberlight
 .\install.ps1 -StartWithWindows
 ```
 
-Then right-click Amberlight's taskbar button and choose **Pin to taskbar**.
+Then right-click Amberlight's taskbar button and choose **Pin to taskbar**. The strip appears along the bottom of
+your main screen.
 
 Every open VS Code window gets a row straight away. A session that was already running says READY until it next
 does something, so send each one any message to get its real state. A session already running in a terminal
@@ -43,7 +50,12 @@ appears when it next does something. New sessions show up as soon as they start.
 
 If PowerShell refuses to run the script, use `powershell -ExecutionPolicy Bypass -File .\install.ps1 -StartWithWindows`.
 
-To try it first without installing anything: `.\build.ps1`, then `.\bin\Amberlight.exe --demo`.
+To try it first without installing anything: `.\build.ps1`, then `.\bin\Amberlight.exe --demo` for the list, or
+`.\bin\Amberlight.exe --demo --strip` for the strip, floating over the bottom of your main screen without
+reserving any room.
+
+Running the installer again, or the uninstaller, asks a running Amberlight to close cleanly first
+(`Amberlight.exe --quit`), so the strip gives its room back before the new copy starts.
 
 ### AI chat tabs in your browser (optional)
 
@@ -73,7 +85,7 @@ had its window in front. A finished reply that asks nothing turns grey once you 
 row and choose "Mark as seen" to dismiss a question you do not mean to answer. This covers Claude Code sessions
 and Antigravity, not browser tabs.
 
-Every open VS Code window has a row, whether or not its session has reported anything yet, and each row names the
+Every open VS Code window has a row (a chip on the strip), whether or not its session has reported anything yet, and each row names the
 app it lives in (VS Code, Terminal, or the browser) beside the project name. The third line of a row is the start
 of your latest request there.
 
@@ -89,18 +101,90 @@ of your latest request there.
 
 No admin rights needed. To remove everything: `.\uninstall.ps1`.
 
+## The strip
+
+The strip is the main view. It sits along the top or bottom edge of a screen, about 30 pixels tall, with every
+session as a chip.
+
+![The strip: a count and seven chips, three of them amber and saying what they wait for](docs/strip.png)
+
+**A chip** shows the project name and how long the session has been in its state, in one unit: 31s, 12m, 3h, 2d.
+Two sessions with the same name also show the start of what each is about.
+
+**A chip that is waiting says why**, after its name: the question, the permission it wants, or for one that has
+just finished, what it was about. The text gets whatever room its row has left over. When several chips wait, the
+short texts are shown whole and the long ones share the rest evenly. With no room left the chip is amber with no
+text, and resting the mouse on it shows the whole thing.
+
+**Rows.** While the chips fit, there is one row. When they stop fitting, chips of the same name lose their extra
+text, then idle chips lose their age, and after that the strip grows a second row (58 pixels in all) and everything
+comes back. Past two full rows, idle names are shortened, and past that the mouse wheel slides the chips along. It
+goes back to one row when there is comfortably room, not the moment it would just fit, so it does not flip back
+and forth. "A second row when the chips do not fit in one" in the menu turns the second row off.
+
+| Chip | Means |
+|---|---|
+| Solid amber | NEEDS YOU |
+| Amber outline | YOUR TURN: finished, not looked at yet |
+| Green dot | Working |
+| Plain | Idle or ready |
+
+A chip that starts waiting pulses slowly for about seven seconds, then stays lit.
+
+**The ends.** At the left is a grip, then a count: "3 waiting", "2 working" or "All idle". Click the count to go
+to the session that has waited longest; each further click goes to the next.
+
+**Click a chip** to jump to its window. **Rest the mouse on a chip** to see that session as the full list row
+(name, app, state, time, title, and the question or latest request) in a card beside the strip.
+
+**Reorder** by dragging a chip, along its row or to the other one. Sessions of the same project move together. Once you have dragged
+anything, new projects join at the end, and the order is kept. "Put the sessions back in name order" in the menu
+undoes it.
+
+**Move the strip** by dragging the grip to the top or bottom edge of any screen. Whichever half of the screen the
+mouse is in decides. The menu item "Put the strip on" lists the same choices.
+
+**Right-click the strip** (or the icon by the clock) for the menu. The strip options:
+
+- **Strip along a screen edge.** Off brings back the list window as the main view.
+- **Put the strip on.** The top or bottom of each screen.
+- **Other windows make room for the strip.** On by default. Windows reserves the edge, so maximized and snapped
+  windows stop short of it. On the taskbar's edge, the strip stacks just inside the taskbar.
+- **Hide the strip until the mouse reaches its edge.** The strip shrinks to a thin line, amber while something
+  waits. It comes out when the mouse reaches that edge, and comes out by itself for a few seconds when a session
+  starts waiting. It reserves no room.
+- **Keep the strip on top.**
+- **A second row when the chips do not fit in one.** On by default. Off keeps the strip to one row whatever
+  happens: names are shortened and then the wheel slides them.
+- **Ctrl+Alt+N goes to the next one waiting.** Off by default. A system-wide key.
+
+While a full-screen app has that monitor, the strip gets out from in front of it. The strip never takes the
+keyboard, so clicking it does not pull typing away from the window you were in.
+
+Colours follow Windows: light or dark as "Windows mode" is set in Settings > Personalization > Colors, and the
+accent colour for the drop marker when you drag. Amber and green keep their meaning in both. This applies to the
+list window and the hover card too.
+
 ## Using it
 
-- **Click a row** to jump to that session's window. A finished session stays amber ("YOUR TURN") until you've
-  looked at it, then turns grey.
-- **Right-click a row** for: Jump to its window, Mark as seen, Open project folder, and Remove from list.
-- **Right-click the header, or the icon by the clock,** for: Keep on top, Fit height to sessions, Pop-up
-  notifications, Start with Windows, Mark all finished as seen, Clear idle sessions, Open status folder, and Quit.
-- The **X** button and the Esc key keep Amberlight running on the taskbar, so the badge keeps working. Quit is in
-  the right-click menu.
-- The window sizes itself to fit every session until you resize or snap it. It works with Windows Snap
+- **Click a chip or a row** to jump to that session's window. A finished session stays amber ("YOUR TURN") until
+  you've looked at it, then turns grey.
+- **Right-click a chip or a row** for: Jump to its window, Mark as seen, Open project folder, a close item, and
+  Remove from list. The close item says what it will close: "Close its VS Code window", "Close its terminal
+  window", "Close Antigravity" or "Close tab". It asks the window to close the way its own X would, so the app
+  still asks about unsaved work. A terminal window closes with all its tabs. A session that is still working asks
+  first. Closing a browser tab needs the browser extension at version 1.2.0 or later: reload it on the browser's
+  extensions page after updating.
+- **Right-click the strip, the list's header, or the icon by the clock,** for: Show the full list, the strip
+  options above, Put the sessions back in name order, Keep the list on top, Fit the list's height to sessions,
+  Pop-up notifications, Start with Windows, Mark all finished as seen, Clear idle sessions, Open status folder, and
+  Quit.
+- **The list window.** The X button and the Esc key keep Amberlight running, so the strip and the badge keep
+  working. Quit is in the right-click menu. With the strip turned off, the list is the main view and waits on the
+  taskbar when closed.
+- The list sizes itself to fit every session until you resize or snap it. It works with Windows Snap
   (Win+arrows, snap layouts, drag to an edge); once you set a height, the rows scroll if they don't all fit.
-  Right-click and tick "Fit height to sessions" to go back to automatic.
+  Right-click and tick "Fit the list's height to sessions" to go back to automatic.
 
 ## How it works
 
@@ -138,7 +222,8 @@ a later version may change it again.
 
 ### Privacy
 
-Nothing leaves your PC. Amberlight makes no network calls. To label each row, the hook saves the project folder,
+Nothing leaves your PC. Amberlight makes no network calls. The order you drag projects into is saved in
+`order.txt`, which holds project folder names. Nothing new is read for the strip. To label each row, the hook saves the project folder,
 the session's state, and the first 160 characters of your most recent prompt, in
 `%LOCALAPPDATA%\Amberlight\status\`. When a session stops, the hook also looks at the end of its last reply (handed
 to it by Claude Code, or read from the end of the session's transcript) to see whether it ends on a question, and
@@ -150,6 +235,15 @@ title and the first 160 characters of your latest request. It writes nothing to 
 
 ## Limits
 
+- The strip goes on the top or bottom edge only, not the sides. Dragging it picks the top or bottom half of a
+  screen; there is no free placement.
+- The strip cannot sit inside the Windows taskbar itself. Windows 11 has no supported way to do that.
+- With more chips than two rows hold, idle names are shortened first, then the mouse
+  wheel slides the chips along. An arrow at each end shows there are more, amber if one of those is waiting.
+- When the strip gains or loses its second row, windows on that screen move by one row's height.
+- A waiting chip shows only as much of its text as its row has room for. The card has all of it.
+- Reordering is by project, so two sessions of one project cannot be separated.
+- Beside a taskbar set to hide itself automatically, a strip that reserves room is untested.
 - Several sessions in one Windows Terminal window, as tabs: clicking brings up the window, not the right tab.
 - Two VS Code windows open on folders with the same name: clicking goes to the first one.
 - A VS Code window gets a row whether or not Claude Code is in use in it. One without a session stays on READY.
@@ -183,6 +277,10 @@ title and the first 160 characters of your latest request. It writes nothing to 
 | `build.ps1`, `install.ps1`, `uninstall.ps1` | Build, install, remove |
 | `docs/` | The two pictures in this README |
 | `CLAUDE.md` | Notes for working on the code with Claude Code |
+
+Amberlight's own data is in `%LOCALAPPDATA%\Amberlight`: `status\` (one file per session), `board.ini` (where the
+strip and the list sit, and their options), `order.txt` (the order you dragged projects into), `seen.txt`, and the
+logs.
 
 ## License
 
