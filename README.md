@@ -109,16 +109,19 @@ session as a chip.
 ![The strip: a count and seven chips, three of them amber and saying what they wait for](docs/strip.png)
 
 **A chip** shows the project name and how long the session has been in its state, in one unit: 31s, 12m, 3h, 2d.
-Two sessions with the same name also show the start of what each is about.
+
+**A chip whose name does not say which chat it is also shows the start of the chat's title.** That is every
+browser tab, which is named after its site ("Claude", "Gemini"), and every session that shares its project name
+with another.
 
 **A chip that is waiting says why**, after its name: the question, the permission it wants, or for one that has
 just finished, what it was about. The text gets whatever room its row has left over. When several chips wait, the
 short texts are shown whole and the long ones share the rest evenly. With no room left the chip is amber with no
 text, and resting the mouse on it shows the whole thing.
 
-**Rows.** While the chips fit, there is one row. When they stop fitting, chips of the same name lose their extra
-text, then idle chips lose their age, and after that the strip grows a second row (58 pixels in all) and everything
-comes back. Past two full rows, idle names are shortened, and past that the mouse wheel slides the chips along. It
+**Rows.** While the chips fit, there is one row. When they stop fitting, idle chips lose their age, and after that
+the strip grows a second row (58 pixels in all) and the ages come back. Past two full rows the ages go again, then
+the chat titles, then idle names are shortened, and past that the mouse wheel slides the chips along. It
 goes back to one row when there is comfortably room, not the moment it would just fit, so it does not flip back
 and forth. "A second row when the chips do not fit in one" in the menu turns the second row off.
 
@@ -155,7 +158,7 @@ mouse is in decides. The menu item "Put the strip on" lists the same choices.
   starts waiting. It reserves no room.
 - **Keep the strip on top.**
 - **A second row when the chips do not fit in one.** On by default. Off keeps the strip to one row whatever
-  happens: names are shortened and then the wheel slides them.
+  happens: ages go, then chat titles, then names are shortened, and then the wheel slides them.
 - **Ctrl+Alt+N goes to the next one waiting.** Off by default. A system-wide key.
 
 While a full-screen app has that monitor, the strip gets out from in front of it. The strip never takes the

@@ -82,7 +82,10 @@ These came from the owner using it all day. Do not trade them away for something
 - **On the strip, amber means waiting and nothing else.** Green is working. Do not use either for decoration.
 - **What a chip waits for is written on that chip and nowhere else.** A separate area at the end that repeated
   the newest question, with "+1" for the others, read as one more session and a riddle.
-- **Too many chips for one row means a second row, before any name is shortened.** The row count follows sessions
+- **A chip must say which chat it is.** A browser tab is named after its site and two sessions of one project
+  share a name, so those chips carry the start of the chat title, and keep it until two rows are full. Three
+  chips that all say "Claude" sent the owner hovering over each one.
+- **Too many chips for one row means a second row, before any title is dropped or name shortened.** The row count follows sessions
   coming and going, not their states: a change of rows moves the owner's windows, so `Strip.Relayout` keeps the
   same spare room whether or not anything waits, and wants a good deal more room to go back to one row than it
   took to leave it. The chip that starts the second row keeps doing so while that still fits (`Break`).

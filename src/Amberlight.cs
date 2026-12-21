@@ -1765,9 +1765,10 @@ namespace Amberlight
             public Session S;
             public Rectangle R;
             public int NameW, ExtraW;     // what the name and the text after it would take in full
+            public int Base;              // how much of that text the chip keeps even in a full row
             public int Name, ExtraGot, W; // what each of them got, and the whole chip
             public int Row;
-            public string Extra = "";     // after the name: what a waiting chip says, or what tells two same-named chips apart
+            public string Extra = "";     // after the name: what a waiting chip says, or what a chip with a vague name is about
             public bool Says, ShowAge;    // Says: Extra is what a waiting chip says
         }
 
@@ -2058,33 +2059,38 @@ namespace Amberlight
             foreach (var s in list)
             {
                 var c = new Chip { S = s, NameW = Measure(s.Project, fName) };
+                // A browser tab is named after its site, and two sessions of one project share a name: neither
+                // name says which chat it is, so those chips also carry the start of what they are about.
+                bool vague = s.IsBrowser || list.Any(o => o != s && Board.Key(o) == Board.Key(s));
                 if (s.Waiting)
                 {
                     // A chip that waits on you says why, right on it, in whatever room its row has to spare.
                     c.Says = true;
                     c.Extra = Says(s);
                     if (c.Extra.Length > 0) c.ExtraW = Math.Min(S(520), Measure(c.Extra, fText));
+                    if (vague) c.Base = Math.Min(c.ExtraW, S(160));
                 }
-                else if (list.Any(o => o != s && Board.Key(o) == Board.Key(s)))
+                else if (vague)
                 {
-                    // Two chips with one name are told apart by what each is about.
                     c.Extra = Board.FirstOf(s.Conversation, s.Task);
-                    if (c.Extra.Length > 0) c.ExtraW = Math.Min(S(110), Measure(c.Extra, fAge));
+                    if (c.Extra.Length > 0) c.Base = c.ExtraW = Math.Min(S(160), Measure(c.Extra, fText));
                 }
                 next.Add(c);
             }
 
             // One row if everything fits in full, with room kept for what the waiting chips say. If not, things go
-            // in this order: the text that tells same-named chips apart, the age on chips that are only idle, then
-            // a second row (where those two come back if they fit), then the length of idle names, and after that
-            // the wheel slides the chips. The room kept is the same whether or not anything waits, and once there
+            // in this order: the age on chips that are only idle, then a second row (where the ages come back if
+            // they fit), then what the vague-named chips are about, then the length of idle names, and after that
+            // the wheel slides the chips. A vague chip keeps its text until two rows are full, because without it
+            // three tabs of one chat site are three chips nobody can tell apart. The room kept is the same whether or not anything waits, and once there
             // are two rows it takes a good deal more room than "just fits" to go back to one: a change of rows
             // moves the owner's windows, so it should follow sessions coming and going, not one of them starting
             // to work or asking something.
             int spare = Math.Min(S(340), W / 4) + (rows == 2 && opt.TwoRows ? S(300) : 0);
             int want = 1, split = next.Count, level = 0;
             bool fits = false;
-            while (!fits && level < 3)
+            int oneRow = opt.TwoRows && next.Count > 1 ? 2 : 3; // with no second row to go to, one row tries everything
+            while (!fits && level < oneRow)
             {
                 foreach (var c in next) Fit(c, level, 0);
                 fits = Sum(next, 0, next.Count, gap) + spare <= avail;
@@ -2137,14 +2143,15 @@ namespace Amberlight
                 // What the row has left over goes to its waiting chips for their words: the shortest get all of
                 // theirs first, and the others share the rest evenly.
                 int left = overflow > 0 ? 0 : rowW - Sum(next, from, to, gap);
-                var say = next.Skip(from).Take(to - from).Where(c => c.Says && c.ExtraW > 0).OrderBy(c => c.ExtraW).ToList();
+                var say = next.Skip(from).Take(to - from).Where(c => c.Says && c.ExtraW > c.ExtraGot).OrderBy(c => c.ExtraW - c.ExtraGot).ToList();
                 for (int i = 0; i < say.Count; i++)
                 {
-                    int got = Math.Min(say[i].ExtraW, left / (say.Count - i) - S(6));
-                    if (got < S(40)) continue; // a word and a half says nothing
-                    say[i].ExtraGot = got;
-                    say[i].W += S(6) + got;
-                    left -= S(6) + got;
+                    int lead = say[i].ExtraGot > 0 ? 0 : S(6); // the space between the name and the text
+                    int got = Math.Min(say[i].ExtraW - say[i].ExtraGot, left / (say.Count - i) - lead);
+                    if (got <= 0 || (lead > 0 && got < S(40))) continue; // a word and a half says nothing
+                    say[i].ExtraGot += got;
+                    say[i].W += lead + got;
+                    left -= lead + got;
                 }
                 int cx = chipsR.X - scrollX;
                 for (int i = from; i < to; i++)
@@ -2163,9 +2170,9 @@ namespace Amberlight
 
         void Fit(Chip c, int level, int cut)
         {
-            // What a waiting chip says is handed out afterwards, from what its row has left over.
-            c.ExtraGot = !c.Says && level == 0 ? c.ExtraW : 0;
-            c.ShowAge = (level < 2 || !Calm(c.S)) && c.S.Since > 0;
+            // The rest of what a waiting chip says is handed out afterwards, from what its row has left over.
+            c.ExtraGot = level < 2 ? c.Base : 0;
+            c.ShowAge = (level < 1 || !Calm(c.S)) && c.S.Since > 0;
             c.Name = c.NameW - cut;
             c.W = S(9) + (c.S.Working ? S(13) : 0) + c.Name + (c.ExtraGot > 0 ? S(6) + c.ExtraGot : 0) + (c.ShowAge ? S(6) + ageW : 0) + S(9);
         }
@@ -2326,7 +2333,7 @@ namespace Amberlight
             TextRenderer.DrawText(g, s.Project, fName, new Rectangle(x, r.Y, Math.Max(0, Math.Min(c.Name, right - x)), r.Height), text, Clipped);
             x += c.Name + S(6);
             if (c.ExtraGot > 0 && right > x)
-                TextRenderer.DrawText(g, c.Extra, c.Says ? fText : fAge, new Rectangle(x, r.Y, Math.Min(c.ExtraGot, right - x), r.Height), c.Says ? text : age, Clipped);
+                TextRenderer.DrawText(g, c.Extra, fText, new Rectangle(x, r.Y, Math.Min(c.ExtraGot, right - x), r.Height), text, Clipped);
         }
 
         void DrawMore(Graphics g, bool left, bool waiting, int H)
