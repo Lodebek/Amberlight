@@ -20,7 +20,7 @@ state, and the chat title. **Click a row to bring that session's VS Code or term
 With the optional browser extension, your AI chat tabs (Claude, ChatGPT, Gemini, Grok and others) are on the list too.
 Conversations in Google's Antigravity are listed with nothing to set up.
 
-![Amberlight showing seven Claude Code sessions: three waiting, three working, one idle](docs/screenshot.png)
+![Amberlight showing seven sessions in VS Code, a terminal, Chrome and Antigravity: three waiting, three working, one idle](docs/screenshot.png)
 
 > Not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 
@@ -37,8 +37,9 @@ cd Amberlight
 
 Then right-click Amberlight's taskbar button and choose **Pin to taskbar**.
 
-Sessions that are already open show up the next time they do something, so send each one any message. New
-sessions show up as soon as they start.
+Every open VS Code window gets a row straight away. A session that was already running says READY until it next
+does something, so send each one any message to get its real state. A session already running in a terminal
+appears when it next does something. New sessions show up as soon as they start.
 
 If PowerShell refuses to run the script, use `powershell -ExecutionPolicy Bypass -File .\install.ps1 -StartWithWindows`.
 
@@ -59,7 +60,8 @@ browser profile you chat in. Tabs that are already open show up straight away.
 ### Google Antigravity (nothing to install)
 
 While Antigravity is open it has one row, named "Antigravity", for the conversation on show in its window: green
-while the agent works, amber when it replies and hands back to you, or when it asks you a question. Antigravity
+while the agent works, amber when it replies and hands back to you, when it asks you a question, or when it is
+waiting for you to allow a tool. Antigravity
 shows one conversation at a time, so that is the only one a click can bring up, and the only one listed. Open
 another conversation and the row follows you. Clicking the row brings the Antigravity window forward.
 
@@ -91,10 +93,11 @@ No admin rights needed. To remove everything: `.\uninstall.ps1`.
 
 - **Click a row** to jump to that session's window. A finished session stays amber ("YOUR TURN") until you've
   looked at it, then turns grey.
-- **Right-click** the window for: Keep on top, Pop-up notifications, Start with Windows, Mark all finished as seen,
-  Clear idle sessions, and Quit.
-- The **X** button keeps Amberlight running on the taskbar, so the badge keeps working. Quit is in the right-click
-  menu.
+- **Right-click a row** for: Jump to its window, Mark as seen, Open project folder, and Remove from list.
+- **Right-click the header, or the icon by the clock,** for: Keep on top, Fit height to sessions, Pop-up
+  notifications, Start with Windows, Mark all finished as seen, Clear idle sessions, Open status folder, and Quit.
+- The **X** button and the Esc key keep Amberlight running on the taskbar, so the badge keeps working. Quit is in
+  the right-click menu.
 - The window sizes itself to fit every session until you resize or snap it. It works with Windows Snap
   (Win+arrows, snap layouts, drag to an edge); once you set a height, the rows scroll if they don't all fit.
   Right-click and tick "Fit height to sessions" to go back to automatic.
@@ -113,7 +116,8 @@ folder every second.
 | `SessionStart` | ready |
 | `SessionEnd` | removed from the list |
 
-The hooks run in the background (`async`), so they never slow Claude down. Each takes about 50 ms.
+The hooks run in the background (`async`), so they never slow Claude down. Each takes about 50 ms. `SessionEnd` is
+the one exception: it runs in the foreground, so the row is gone before Claude exits.
 
 VS Code sessions are matched to their window by the folder name in the window title. Terminal sessions are found by
 walking up from the `claude` process to the window that hosts it (Windows Terminal or a classic console). If a
@@ -128,8 +132,9 @@ Antigravity needs no hook. It appends each step of a conversation to
 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` as the step finishes, and the app reads
 the end of that file when it changes. The newest step decides the row: your request or a tool step means working,
 a reply with nothing more to run means your turn, and a reply that asks a question means needs you. The title comes
-from `~/.gemini/antigravity/annotations/<id>.pbtxt`. This layout is not documented by Google and was worked out
-from Antigravity 2.39 on Windows, so a later version may change it.
+from `~/.gemini/antigravity/annotations/<id>.pbtxt`. This layout is not documented by Google. It was worked out
+from Antigravity 2.39 on Windows and checked again on 2.41, which began asking for several tools in one reply, so
+a later version may change it again.
 
 ### Privacy
 
@@ -138,7 +143,8 @@ the session's state, and the first 160 characters of your most recent prompt, in
 `%LOCALAPPDATA%\Amberlight\status\`. When a session stops, the hook also looks at the end of its last reply (handed
 to it by Claude Code, or read from the end of the session's transcript) to see whether it ends on a question, and
 saves that question, up to 160 characters. Those files are deleted when a session ends. The browser extension runs only
-on the chat sites listed in its `manifest.json`, and saves only the tab's title and whether a reply is being written.
+on the chat sites listed in its `manifest.json`, and saves only the tab's title, whether a reply is being written,
+and the label of the Stop button that showed it. It never reads the conversation.
 For Antigravity the app reads the last 128 KB of each recent transcript, in memory only, and keeps the state, the
 title and the first 160 characters of your latest request. It writes nothing to Antigravity's folders.
 
@@ -146,6 +152,7 @@ title and the first 160 characters of your latest request. It writes nothing to 
 
 - Several sessions in one Windows Terminal window, as tabs: clicking brings up the window, not the right tab.
 - Two VS Code windows open on folders with the same name: clicking goes to the first one.
+- A VS Code window gets a row whether or not Claude Code is in use in it. One without a session stays on READY.
 - After you approve a permission prompt, the row stays amber until that tool finishes running, because Claude Code
   has no hook for the moment you approve.
 - The test for a question is the last 600 characters of the reply, code and links left out, containing a "?".
@@ -174,6 +181,8 @@ title and the first 160 characters of your latest request. It writes nothing to 
 | `hook/amberlight-browser-host.js` | The helper the extension talks to |
 | `install/settings.js` | Adds and removes the hooks in your Claude Code settings |
 | `build.ps1`, `install.ps1`, `uninstall.ps1` | Build, install, remove |
+| `docs/` | The two pictures in this README |
+| `CLAUDE.md` | Notes for working on the code with Claude Code |
 
 ## License
 

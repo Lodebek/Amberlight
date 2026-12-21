@@ -10,3 +10,7 @@ status/
 *.log
 board.ini
 seen.txt
+
+# This PC only: local notes and test scripts
+CLAUDE.local.md
+dev/

@@ -949,25 +949,28 @@ namespace Amberlight
 
         // ---------- actions ----------
 
+        // Made-up rows, in the order the real list sorts them, that between them show every state and every kind of row.
         static List<Session> MakeDemo()
         {
             long now = Now();
-            Func<string, string, string, string, int, Session> mk = (project, state, detail, chat, agoSec) => new Session
+            Func<string, string, string, string, string, string, int, Session> mk = (project, entry, state, detail, chat, task, agoSec) => new Session
             {
-                Id = project, Project = project, State = state, Detail = detail, Conversation = chat,
-                Since = now - agoSec * 1000L, Ts = now, Entry = "demo",
+                Id = project, Project = project, Entry = entry, State = state, Detail = detail, Conversation = chat, Task = task,
+                Since = now - agoSec * 1000L, Ts = now,
             };
             var list = new List<Session>
             {
-                mk("api-gateway", "needs", "Wants to use Bash", "Fix the flaky retry test", 48),
-                mk("billing-service", "working", "", "Move invoices to the v2 schema", 12 * 60),
-                mk("docs-site", "done", "", "Rewrite the quick-start guide", 3 * 60),
-                mk("firmware", "working", "", "Port the display driver to the new board", 41 * 60),
-                mk("marketing-site", "done", "", "Tighten the landing page copy", 65 * 60),
-                mk("mobile-app", "needs", "Has a question for you", "Offline sync design", 2 * 60),
-                mk("search-indexer", "working", "", "Speed up the nightly reindex", 5 * 60),
+                mk("Antigravity", "antigravity", "working", "", "Speed up the nightly reindex", "The nightly reindex takes four hours. Get it under one.", 5 * 60),
+                mk("api-gateway", "claude-vscode", "needs", "Wants to use Bash", "Fix the flaky retry test", "The retry test fails about one run in five on CI. Find out why.", 48),
+                mk("billing-service", "claude-vscode", "working", "", "Move invoices to the v2 schema", "Move the invoices table to the v2 schema and keep the old columns until the cutover.", 12 * 60),
+                mk("docs-site", "cli", "done", "", "Rewrite the quick-start guide", "Rewrite the quick-start so a new user gets to a first run in five minutes.", 3 * 60),
+                mk("firmware", "claude-vscode", "working", "", "Port the display driver to the new board", "Port the display driver to the rev C board and keep the old one building.", 41 * 60),
+                mk("Gemini", "browser", "done", "", "", "Compare three ways to cache search results", 65 * 60),
+                mk("mobile-app", "claude-vscode", "done", "Should the sync queue survive a sign-out?", "Offline sync design", "Design offline sync for the notes screen.", 2 * 60),
             };
-            list[4].Seen = true; // finished, and already looked at
+            list[5].Browser = "Chrome";
+            list[5].Seen = true; // finished, and already looked at
+            list[6].Asks = true; // finished on a question: it waits until you answer
             return list;
         }
 
