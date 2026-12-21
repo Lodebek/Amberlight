@@ -10,7 +10,12 @@ status/
 *.log
 board.ini
 seen.txt
+order.txt
 
 # This PC only: local notes and test scripts
 CLAUDE.local.md
 dev/
+marks/
+parked/
+remote/
+remote-marks/

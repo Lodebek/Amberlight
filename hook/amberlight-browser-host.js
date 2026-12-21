@@ -11,7 +11,7 @@ const path = require('path');
 const home = process.env.AMBERLIGHT_HOME || __dirname;
 const dir = path.join(home, 'status');
 const pipeName = '\\\\.\\pipe\\amberlight-browser-' + process.pid;
-const tabs = new Map(); // tab id -> { file, state, since, ts, seen, written }
+const tabs = new Map(); // tab id -> { file, state, since, ts, written }
 let browser = 'Browser';
 
 // ---------- messages from the extension: 4-byte length, then JSON ----------
@@ -48,14 +48,14 @@ function handle(msg) {
   const now = Date.now();
   let t = tabs.get(msg.tab);
   if (!t) {
-    t = { file: path.join(dir, 'browser-' + process.pid + '-' + msg.tab + '.json'), state: 'ready', since: now, ts: now, seen: false, written: '' };
+    t = { file: path.join(dir, 'browser-' + process.pid + '-' + msg.tab + '.json'), state: 'ready', since: now, ts: now, written: '' };
     tabs.set(msg.tab, t);
   }
   // working while a reply is being written; "done" (your turn) when it finishes; a tab that has not
   // written anything since we started watching is just "ready".
   const state = msg.busy ? 'working' : t.state === 'working' ? 'done' : t.state;
-  if (state !== t.state) { t.state = state; t.since = t.ts = now; t.seen = false; }
-  if (t.state === 'done' && msg.focused) t.seen = true; // you are looking at it
+  if (state !== t.state) { t.state = state; t.since = t.ts = now; }
+  // Whether a finished reply has been read is Amberlight's call (tab in front 15 s, you at the keyboard): no seen flag is written.
 
   const rec = {
     session: 'browser-' + process.pid + '-' + msg.tab,
@@ -72,7 +72,6 @@ function handle(msg) {
     win: Number.isInteger(msg.win) ? msg.win : 0,
     browser,
     tabTitle: oneLine(msg.tabTitle).slice(0, 300),
-    seen: t.seen,
     why: oneLine(msg.why).slice(0, 200), // the Stop button the extension saw, when "working": for tracing a wrong state
   };
   const text = JSON.stringify(rec);

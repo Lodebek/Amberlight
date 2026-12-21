@@ -20,6 +20,7 @@ const EVENTS = {
   Elicitation: null,
   Notification: null,
   Stop: null,
+  StopFailure: null, // the turn ended on an API error: FAILED
   SessionEnd: null, // runs in the foreground so it finishes before Claude exits; the rest run in the background
 };
 

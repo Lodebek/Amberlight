@@ -42,9 +42,17 @@ namespace Amberlight
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            // --home <folder> runs against a scratch data folder instead of the real one (made-up sessions, no windows matched,
+            // no Antigravity, nothing reserved on a screen). --light and --dark force the colours, for pictures.
+            for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--home") Board.HomeOverride = args[i + 1];
+            if (args.Contains("--light")) Theme.Force = true; else if (args.Contains("--dark")) Theme.Force = false;
+            Theme.Load();
+
             // --demo shows made-up sessions (for screenshots, or to try it before installing hooks).
             // With --strip they come as the strip, floating over the bottom of the main screen and reserving nothing.
             if (args.Contains("--demo")) { Application.Run(new Board(false, true, args.Contains("--strip"))); return 0; }
+
+            if (Board.HomeOverride != null) { Application.Run(new Board(args.Contains("--min"), false, args.Contains("--strip"))); return 0; }
 
             bool created;
             using (var mutex = new Mutex(true, Instance, out created))
@@ -72,9 +80,15 @@ namespace Amberlight
         public long Since, Ts, Pid;      // Pid: the claude process, recorded by hook.js
         public IntPtr Window;            // the VS Code window showing this project, if found
         public string Conversation = ""; // active tab title in that window (usually the Claude chat)
-        public bool Seen;                // finished, and you have looked at its window since
-        public bool Asks;                // finished on a question to you (Detail holds it): looking is not answering
-        public bool Waiting { get { return State == "needs" || (State == "done" && !Seen); } }
+        public bool Seen;                // finished (or failed), and read: see ReadStore for the only ways that happens
+        public bool Asks;                // finished on a question to you (Detail holds it): reading is not answering
+        public bool Front;               // its window (or its tab) is the one in front right now
+        public long Ran, Bg;             // seconds the turn ran; background tasks still running when it ended
+        public bool Remote;              // lives on another PC of the account: listed from remote\, opened on DashLamp
+        public string Pc = "", Url = "", RemoteId = ""; // its PC's name, the page to open, and DashLamp's own id for it
+        public long RemoteTs;            // DashLamp's ts for it, in seconds: what a mark request names
+        public Kind Kind { get { return Attn.KindOf(this); } }
+        public bool Waiting { get { return Attn.Lit(Kind); } } // needs you, failed or new: lit
         public bool Working { get { return State == "working"; } }
         public bool IsVsCode { get { return (Entry ?? "").IndexOf("vscode", StringComparison.OrdinalIgnoreCase) >= 0; } }
         // An AI chat tab in a browser, reported by the browser extension through amberlight-browser-host.js (that is Pid).
@@ -93,11 +107,476 @@ namespace Amberlight
 
     class Transcript { public long Length; public DateTime Written; public Session Parsed; }
 
-    class Board : Form
+    // The five things a row can be. The order is the order everywhere (list, strip, next-one-waiting).
+    // Ready (never started, or a window with no session) is drawn and labelled like Idle but is kept apart in code.
+    enum Kind { Needs, Failed, New, Working, Ready, Idle }
+
+    // What each state looks like and says: one place, so the list, the strip, the tray and the phone agree.
+    static class Attn
     {
+        public const long DwellMs = 15000; // a finished turn is read once its window has been in front this long, with you at the keyboard
         public static readonly Color Amber = Color.FromArgb(255, 176, 0);
+        public static readonly Color Red = Color.FromArgb(248, 81, 73);
+        public static readonly Color Blue = Color.FromArgb(56, 139, 253);
         public static readonly Color Green = Color.FromArgb(63, 185, 80);
         public static readonly Color Grey = Color.FromArgb(120, 124, 130);
+        public static readonly Color BgLight = Color.FromArgb(243, 243, 243), BgDark = Color.FromArgb(30, 30, 30);
+
+        public static Kind KindOf(Session s)
+        {
+            switch (s.State)
+            {
+                case "needs": return Kind.Needs;
+                case "failed": return s.Seen ? Kind.Idle : Kind.Failed;
+                // A reply that ends on a question is not "new results": it waits on you, and reading it does not answer it.
+                case "done": return s.Asks ? Kind.Needs : s.Seen ? Kind.Idle : Kind.New;
+                case "working": return Kind.Working;
+                default: return Kind.Ready;
+            }
+        }
+
+        public static bool Lit(Kind k) { return k <= Kind.New; }
+        public static int Rank(Kind k) { return k == Kind.Ready ? (int)Kind.Idle : (int)k; }
+
+        public static string Label(Kind k)
+        {
+            switch (k)
+            {
+                case Kind.Needs: return "NEEDS YOU";
+                case Kind.Failed: return "FAILED";
+                case Kind.New: return "NEW";
+                case Kind.Working: return "WORKING";
+                default: return "IDLE";
+            }
+        }
+
+        public static Color Fill(Kind k)
+        {
+            switch (k)
+            {
+                case Kind.Needs: return Amber;
+                case Kind.Failed: return Red;
+                case Kind.New: return Blue;
+                case Kind.Working: return Green;
+                default: return Grey;
+            }
+        }
+
+        // The colour of a label or a count written on the window's own background (light or dark): the fills themselves
+        // are too pale for text on a light background.
+        public static Color TextOn(Kind k, bool light)
+        {
+            if (!light) return Lit(k) || k == Kind.Working ? Fill(k) : Color.FromArgb(150, 150, 156);
+            switch (k)
+            {
+                case Kind.Needs: return Color.FromArgb(146, 92, 0);
+                case Kind.Failed: return Color.FromArgb(207, 34, 46);
+                case Kind.New: return Color.FromArgb(9, 105, 218);
+                case Kind.Working: return Color.FromArgb(26, 127, 55);
+                default: return Color.FromArgb(96, 96, 102);
+            }
+        }
+
+        // Longest-waiting first inside the three lit states; 0 when the order is not decided here.
+        public static int Urgency(Session a, Session b)
+        {
+            Kind ka = a.Kind, kb = b.Kind;
+            int ra = Rank(ka), rb = Rank(kb);
+            if (ra != rb) return ra.CompareTo(rb);
+            if (Lit(ka) && a.Since != b.Since) return a.Since.CompareTo(b.Since);
+            return 0;
+        }
+
+        public static string Span(long ms)
+        {
+            long sec = Math.Max(0, ms / 1000);
+            if (sec < 60) return "under a minute";
+            if (sec < 3600) return (sec / 60) + " min";
+            if (sec < 86400) return (sec / 3600) + " h";
+            return (sec / 86400) + " d";
+        }
+
+        public static string Ago(long ms) { return ms < 60000 ? "just now" : Span(ms) + " ago"; }
+
+        // Why the row is lit and since when ("Finished · 2 h ago"). Adds no text of the session's own.
+        public static string Why(Session s, long now)
+        {
+            if (s.Since <= 0) return "";
+            long age = now - s.Since;
+            switch (s.Kind)
+            {
+                case Kind.Needs: return "Asked · " + Ago(age);
+                case Kind.Failed: return "Failed · " + Ago(age);
+                case Kind.New: return "Finished · " + Ago(age);
+                case Kind.Working: return (s.Detail == BackgroundJob ? "Background job · " : "Running · ") + Span(age);
+                case Kind.Ready: return "";
+                default: return "Idle · " + Ago(age);
+            }
+        }
+
+        public const string BackgroundJob = "Background job running";
+
+        public static string Summary(IList<Session> list)
+        {
+            int needs = 0, failed = 0, fresh = 0, working = 0;
+            foreach (var s in list)
+            {
+                switch (s.Kind)
+                {
+                    case Kind.Needs: needs++; break;
+                    case Kind.Failed: failed++; break;
+                    case Kind.New: fresh++; break;
+                    case Kind.Working: working++; break;
+                }
+            }
+            var parts = new List<string>();
+            if (needs > 0) parts.Add(needs + " needs you");
+            if (failed > 0) parts.Add(failed + " failed");
+            if (fresh > 0) parts.Add(fresh + " new");
+            if (working > 0) parts.Add(working + " working");
+            return parts.Count > 0 ? string.Join(" \u00b7 ", parts) : list.Count == 0 ? "No sessions" : "All idle";
+        }
+
+        // The colour the summary is written in: that of the most urgent thing on the list.
+        public static Kind Top(IList<Session> list)
+        {
+            Kind top = Kind.Idle;
+            foreach (var s in list) if (Rank(s.Kind) < Rank(top)) top = s.Kind;
+            return top;
+        }
+
+        // WCAG contrast ratio of two colours.
+        public static double Contrast(Color a, Color b)
+        {
+            double la = Lum(a), lb = Lum(b);
+            return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+        }
+
+        static double Lum(Color c)
+        {
+            Func<int, double> f = v => { double x = v / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); };
+            return 0.2126 * f(c.R) + 0.7152 * f(c.G) + 0.0722 * f(c.B);
+        }
+    }
+
+    // Which finished turns have been read: seen.txt, lines "<session> <ts>" meaning "read at this ts". Amberlight is its only
+    // writer. A turn is unread unless its exact session and ts are here. Nothing reads a turn by looking in its direction:
+    // only a mark, a new prompt (a new ts), or the window staying in front for DwellMs with you at the keyboard.
+    class ReadStore
+    {
+        readonly Dictionary<string, long> at = new Dictionary<string, long>();
+        readonly Dictionary<string, long> front = new Dictionary<string, long>(); // session -> since when its window has been in front without a break
+        readonly HashSet<string> latched = new HashSet<string>();                 // marked unread by you: not read again until its window has left the front
+
+        public bool IsRead(string id, long ts) { long v; return at.TryGetValue(id, out v) && v == ts; }
+        public int Count { get { return at.Count; } }
+
+        public bool MarkRead(string id, long ts)
+        {
+            if (IsRead(id, ts)) return false;
+            at[id] = ts;
+            return true;
+        }
+
+        public bool MarkUnread(string id, long ts)
+        {
+            latched.Add(id); // you said unread while looking at it: do not read it again until you have looked away
+            if (!IsRead(id, ts)) return false;
+            at.Remove(id);
+            return true;
+        }
+
+        // Called at each scan for a finished, unread turn. True when it has just been read.
+        public bool Watch(string id, long ts, bool inFront, long now, long idleMs)
+        {
+            if (!inFront) { front.Remove(id); latched.Remove(id); return false; }
+            long since;
+            if (!front.TryGetValue(id, out since)) front[id] = since = now;
+            if (latched.Contains(id)) return false;
+            // The clock starts when the turn finished, not when the window came forward: in front as it ended is not reading it.
+            long start = Math.Max(since, ts);
+            if (now - start < Attn.DwellMs || idleMs > Attn.DwellMs) return false;
+            return MarkRead(id, ts);
+        }
+
+        public void Load(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                foreach (var line in File.ReadAllLines(path))
+                {
+                    var p = line.Split(' ');
+                    long ts;
+                    if (p.Length == 2 && long.TryParse(p[1], out ts)) at[p[0]] = ts;
+                }
+            }
+            catch { }
+        }
+
+        // Written whole to a temporary file and renamed, so a reader never meets half of it.
+        public bool Save(string path, ICollection<string> live)
+        {
+            try
+            {
+                if (live != null) foreach (var k in at.Keys.Where(k => !live.Contains(k)).ToList()) at.Remove(k);
+                string tmp = path + ".tmp";
+                File.WriteAllLines(tmp, at.Select(kv => kv.Key + " " + kv.Value));
+                if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                return true;
+            }
+            catch { return false; }
+        }
+    }
+
+    // The inbox other programs (the phone's cloud link) use to ask for a mark: one file per request, any name ending
+    // .txt, one line "read <session> <ts>" or "unread <session> <ts>". Applied at the next scan only if the ts is the
+    // session's current finish; deleted after, and deleted unapplied once ten minutes old.
+    static class Marks
+    {
+        public const long ExpireMs = 10 * 60 * 1000;
+
+        // Returns how many marks changed. byId: the sessions as they are now.
+        public static int Apply(string dir, Dictionary<string, Session> byId, ReadStore reads, long nowMs, Action<string> log)
+        {
+            string[] files;
+            try { if (!Directory.Exists(dir)) return 0; files = Directory.GetFiles(dir, "*.txt"); } catch { return 0; }
+            int changed = 0, seen = 0;
+            foreach (var f in files)
+            {
+                if (++seen > 200) break;
+                try
+                {
+                    var fi = new FileInfo(f);
+                    long written = (long)(fi.LastWriteTimeUtc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+                    if (nowMs - written > ExpireMs || fi.Length > 1024) { File.Delete(f); continue; }
+                    string text;
+                    using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var r = new StreamReader(fs, Encoding.UTF8)) text = r.ReadToEnd();
+                    var p = text.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    long ts;
+                    Session s;
+                    bool ok = p.Length == 3 && (p[0] == "read" || p[0] == "unread") && long.TryParse(p[2], out ts) && byId.TryGetValue(p[1], out s)
+                              && s.Ts == ts && (s.State == "done" || s.State == "failed");
+                    if (ok)
+                    {
+                        s = byId[p[1]];
+                        bool did = p[0] == "read" ? reads.MarkRead(s.Id, s.Ts) : reads.MarkUnread(s.Id, s.Ts);
+                        if (did) changed++;
+                        s.Seen = reads.IsRead(s.Id, s.Ts);
+                    }
+                    if (log != null) log("mark request " + (ok ? "applied" : "dropped") + ": " + (p.Length > 0 ? p[0] : "?"));
+                    File.Delete(f);
+                }
+                catch { /* in use or gone: the next scan tries again */ }
+            }
+            return changed;
+        }
+    }
+
+    // Sessions that live on the account's other PCs, written by the DashLamp PC program into remote\ (the layout of
+    // those files is agreed with that program). Everything in those files is untrusted text from another machine:
+    // it is length-limited and control characters are stripped, nothing is interpreted, a file that is malformed or
+    // too big is ignored, and a url is used only if it is https (or http://localhost). Amberlight never writes into remote\.
+    static class RemoteRows
+    {
+        public const long FreshSec = 120;      // alive.txt older than this: the data is stale, no remote rows at all
+        public const int MaxBytes = 4096, MaxFiles = 60;
+        static readonly string[] States = { "needs", "failed", "done", "working", "ready" };
+        static readonly string[] Apps = { "claude-code", "antigravity", "browser" };
+
+        public static bool Fresh(string home, long nowSec)
+        {
+            try
+            {
+                string f = Path.Combine(home, "remote", "alive.txt");
+                var fi = new FileInfo(f);
+                if (!fi.Exists || fi.Length > 64) return false;
+                long at;
+                if (!long.TryParse(File.ReadAllText(f).Trim(), out at)) return false;
+                return at <= nowSec + FreshSec && nowSec - at <= FreshSec; // not stale, and not from the far future either
+            }
+            catch { return false; }
+        }
+
+        public static bool SafeUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url) || url.Length > 2000) return false;
+            bool https = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            bool local = url.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase);
+            if (!https && !local) return false;
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u) || u.UserInfo.Length > 0) return false;
+            return https ? u.Scheme == Uri.UriSchemeHttps : (u.Scheme == Uri.UriSchemeHttp && u.Host == "localhost");
+        }
+
+        static string Clean(object v, int max)
+        {
+            var s = v as string;
+            if (s == null) return "";
+            var sb = new StringBuilder();
+            foreach (char c in s) { sb.Append(char.IsControl(c) ? ' ' : c); if (sb.Length >= max * 2) break; }
+            string t = System.Text.RegularExpressions.Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+            return t.Length > max ? t.Substring(0, max) : t;
+        }
+
+        static long Number(object v)
+        {
+            if (v is int) return (int)v;
+            if (v is long) return (long)v;
+            if (v is decimal) return (long)(decimal)v;
+            if (v is double) { double d = (double)v; return d > 0 && d < 4e12 ? (long)d : 0; }
+            return 0;
+        }
+
+        // The remote rows as Sessions (Remote = true), or none when the data is stale or missing.
+        public static List<Session> Load(string home, long nowSec)
+        {
+            var rows = new Dictionary<string, Session>();
+            if (!Fresh(home, nowSec)) return new List<Session>();
+            string[] files;
+            try { files = Directory.GetFiles(Path.Combine(home, "remote"), "*.json"); } catch { return new List<Session>(); }
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            var json = new JavaScriptSerializer();
+            int seen = 0;
+            foreach (var f in files)
+            {
+                if (++seen > MaxFiles) break;
+                try
+                {
+                    if (new FileInfo(f).Length > MaxBytes) continue;
+                    string text;
+                    using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var r = new StreamReader(fs, Encoding.UTF8)) text = r.ReadToEnd();
+                    var d = json.Deserialize<Dictionary<string, object>>(text);
+                    if (d == null) continue;
+                    object v;
+                    string id = d.TryGetValue("session", out v) ? v as string : null;
+                    if (id == null || !System.Text.RegularExpressions.Regex.IsMatch(id, @"^[A-Za-z0-9_.:-]{1,80}$")) continue;
+                    string state = d.TryGetValue("state", out v) ? v as string : null;
+                    string app = d.TryGetValue("app", out v) ? v as string : null;
+                    if (Array.IndexOf(States, state) < 0 || Array.IndexOf(Apps, app) < 0) continue;
+                    long since = d.TryGetValue("since", out v) ? Number(v) : 0, ts = d.TryGetValue("ts", out v) ? Number(v) : 0;
+                    if (since <= 0 || ts <= 0) continue;
+                    bool unread = d.TryGetValue("unread", out v) && v is bool && (bool)v;
+                    string url = d.TryGetValue("url", out v) ? v as string : null;
+                    string detail = Clean(d.TryGetValue("detail", out v) ? v : null, 160);
+                    bool lit = state == "needs" || state == "failed";
+                    var s = new Session
+                    {
+                        Id = "remote-" + id, Remote = true, RemoteId = id, RemoteTs = ts, Entry = "remote", FilePath = "",
+                        Pc = Clean(d.TryGetValue("pc", out v) ? v : null, 40), Project = Clean(d.TryGetValue("project", out v) ? v : null, 60),
+                        State = state, Since = Math.Min(since, nowSec) * 1000, Ts = Math.Min(ts, nowSec) * 1000,
+                        // The cloud says what is unread; Amberlight does not look in seen.txt for these.
+                        Seen = (state == "done" || state == "failed") && !unread,
+                        Detail = lit ? detail : "", Task = lit ? "" : detail, Url = SafeUrl(url) ? new Uri(url).AbsoluteUri : "",
+                    };
+                    if (s.Pc.Length == 0) s.Pc = "other PC";
+                    if (s.Project.Length == 0) s.Project = "(untitled)";
+                    Session old;
+                    if (!rows.TryGetValue(s.Id, out old) || old.Ts <= s.Ts) rows[s.Id] = s;
+                }
+                catch { /* malformed or mid-write: ignored */ }
+            }
+            return rows.Values.ToList();
+        }
+
+        // Mark read / unread for a remote row goes out as a request in remote-marks\ for the DashLamp PC program.
+        // One line, written under a temporary name and renamed into place. Returns the file written, or null.
+        public static string WriteMark(string dir, string verb, Session s)
+        {
+            if (!s.Remote || (verb != "read" && verb != "unread")) return null;
+            try
+            {
+                Directory.CreateDirectory(dir);
+                string name = "m-" + DateTime.UtcNow.Ticks + "-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                string tmp = Path.Combine(dir, name + ".tmp"), final = Path.Combine(dir, name + ".txt");
+                File.WriteAllText(tmp, verb + " " + s.RemoteId + " " + s.RemoteTs + "\n", new UTF8Encoding(false));
+                File.Move(tmp, final);
+                return final;
+            }
+            catch { return null; }
+        }
+
+        // Unsent requests older than ten minutes are deleted.
+        public static void Prune(string dir)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (var f in Directory.GetFiles(dir))
+                    if (DateTime.UtcNow - File.GetLastWriteTimeUtc(f) > TimeSpan.FromMinutes(10)) File.Delete(f);
+            }
+            catch { }
+        }
+    }
+
+    // Level 1 (needs you, failed) gets a toast and a taskbar flash; level 2 (new results) gets neither, only colour and counts.
+    // One alert per event, however many scans see it. Pure: Board does the showing.
+    class Alerts
+    {
+        public bool Level1 = true, Level2 = true;      // Level2: new results count on the taskbar badge and the tray icon
+        public int QuietFrom = -1, QuietTo = -1;        // minutes after midnight; -1: no quiet hours
+        public readonly HashSet<string> Muted = new HashSet<string>(), Watched = new HashSet<string>();
+        public bool Dirty;                              // Watched changed: the settings want saving
+        readonly HashSet<string> handled = new HashSet<string>();
+        bool primed;
+
+        public static bool InQuiet(int from, int to, int minute)
+        {
+            if (from < 0 || to < 0 || from == to) return false;
+            return from < to ? minute >= from && minute < to : minute >= from || minute < to;
+        }
+
+        public bool Quiet(DateTime local) { return InQuiet(QuietFrom, QuietTo, local.Hour * 60 + local.Minute); }
+
+        public static bool ParseQuiet(string v, out int from, out int to)
+        {
+            from = to = -1;
+            var m = System.Text.RegularExpressions.Regex.Match(v ?? "", @"^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$");
+            if (!m.Success) return false;
+            int a = int.Parse(m.Groups[1].Value) * 60 + int.Parse(m.Groups[2].Value), b = int.Parse(m.Groups[3].Value) * 60 + int.Parse(m.Groups[4].Value);
+            if (a >= 1440 || b >= 1440) return false;
+            from = a; to = b;
+            return true;
+        }
+
+        public string QuietText { get { return QuietFrom < 0 ? "off" : string.Format("{0:00}:{1:00}-{2:00}:{3:00}", QuietFrom / 60, QuietFrom % 60, QuietTo / 60, QuietTo % 60); } }
+
+        // fresh: every session whose lit state is new since the last call (the strip pulses them).
+        // Returns the ones to toast and flash for. The first call only learns what is already there.
+        public List<Session> Decide(IList<Session> list, DateTime local, out List<Session> fresh)
+        {
+            fresh = new List<Session>();
+            var alert = new List<Session>();
+            bool quiet = Quiet(local);
+            foreach (var s in list)
+            {
+                Kind k = s.Kind;
+                if (!Attn.Lit(k)) continue;
+                // A question is one event for as long as it stays open; a finish is one event per finish.
+                string key = s.Id + "|" + (k == Kind.Needs ? s.Since : s.Ts) + "|" + k;
+                if (!handled.Add(key) || !primed) continue;
+                fresh.Add(s);
+                bool watched = k != Kind.Needs && Watched.Contains(s.Id);
+                if (watched) { Watched.Remove(s.Id); Dirty = true; } // the watch lasts for one finish
+                bool level1 = k == Kind.Needs || k == Kind.Failed || watched;
+                if (!level1 || !Level1 || quiet || s.Front) continue;
+                if (Muted.Contains(s.Id) && !watched) continue;
+                alert.Add(s);
+            }
+            primed = true;
+            if (handled.Count > 4000) { handled.Clear(); primed = false; } // start again from what is there
+            return alert;
+        }
+    }
+
+
+    class Board : Form
+    {
+        public static readonly Color Amber = Attn.Amber, Red = Attn.Red, Blue = Attn.Blue, Green = Attn.Green, Grey = Attn.Grey;
+        public static string HomeOverride;                     // --home: a scratch data folder (test runs)
+        internal static bool Isolated { get { return HomeOverride != null; } }
         const TextFormatFlags One = RowKit.One;
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "Amberlight";
@@ -109,7 +588,7 @@ namespace Amberlight
         static readonly string AntigravityDir =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity");
 
-        readonly string home, statusDir, iniPath, seenPath, orderPath;
+        readonly string home, statusDir, iniPath, seenPath, orderPath, marksDir, parkDir, remoteMarksDir;
         readonly StripOptions opt = new StripOptions();
         List<string> order = new List<string>(); // projects in the order the owner dragged them into; empty: by name
         Strip strip;
@@ -124,10 +603,12 @@ namespace Amberlight
         readonly NotifyIcon tray = new NotifyIcon();
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         readonly Dictionary<string, Session> lastGood = new Dictionary<string, Session>();
-        readonly Dictionary<string, long> seenAt = new Dictionary<string, long>();
-        readonly Dictionary<string, string> lastState = new Dictionary<string, string>();
+        readonly ReadStore reads = new ReadStore();
+        readonly Alerts alerts = new Alerts();
+        internal bool remoteOn = true;    // list the sessions of the account's other PCs
+        internal bool sortUrgency;      // opt-in: needs you, failed, new, working, idle. Off (the default): the owner's own fixed order
         List<Session> sessions = new List<Session>();
-        bool firstScan = true, notifyOn = true, keepOnTop, quitting, flashing, startMin, userResizing;
+        bool keepOnTop, quitting, flashing, startMin, userResizing;
         bool autoHeight = true, fitting; // autoHeight: the window grows and shrinks with the session count
         int fitH = -1, scrollY;          // fitH: the client height FitHeight last set, to tell our resizes from the owner's drags
         readonly bool demo;
@@ -150,12 +631,15 @@ namespace Amberlight
         {
             startMin = startMinimized;
             demo = demoMode;
-            home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Amberlight");
+            home = HomeOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Amberlight");
             statusDir = Path.Combine(home, "status");
             iniPath = Path.Combine(home, "board.ini");
             seenPath = Path.Combine(home, "seen.txt");
             orderPath = Path.Combine(home, "order.txt");
-            if (!demo) Directory.CreateDirectory(statusDir);
+            marksDir = Path.Combine(home, "marks");
+            parkDir = Path.Combine(home, "parked");
+            remoteMarksDir = Path.Combine(home, "remote-marks");
+            if (!demo) { Directory.CreateDirectory(statusDir); PruneParked(); }
             opt.On = !demo || demoStrip;
 
             Text = "Amberlight";
@@ -170,7 +654,7 @@ namespace Amberlight
 
             ApplyDpi(Native.DpiOf(Handle));
             if (demo) demoSessions = MakeDemo();
-            else { LoadIni(); LoadSeen(); LoadOrder(); }
+            else { LoadIni(); reads.Load(seenPath); LoadOrder(); }
             BuildMenus();
             TopMost = keepOnTop;
 
@@ -183,7 +667,7 @@ namespace Amberlight
                 var target = sessions.FirstOrDefault(x => x.Id == balloonSessionId);
                 if (target != null) Jump(target); else ShowBoard();
             };
-            tray.Visible = !demo;
+            tray.Visible = !demo && !Isolated; // a test copy leaves no icon in the owner's tray
 
             taskbarCreatedMsg = Native.RegisterWindowMessage("TaskbarButtonCreated");
             timer.Interval = 1000;
@@ -214,6 +698,7 @@ namespace Amberlight
 
         internal List<Session> Sessions { get { return sessions; } }
         internal bool Demo { get { return demo; } }
+        internal bool NoReserve { get { return demo || Isolated; } } // a demo or a test copy never takes room on a screen
         internal bool MenuOpen { get { return boardMenu.Visible || rowMenu.Visible; } }
         internal StripOptions Options { get { return opt; } }
 
@@ -407,7 +892,7 @@ namespace Amberlight
 
         // ---------- reading state ----------
 
-        void Scan()
+        internal void Scan()
         {
             if (demo)
             {
@@ -433,24 +918,33 @@ namespace Amberlight
                 // Drop a session whose claude process is gone (window closed, crash). One that is still running
                 // stays however long it has sat idle: it is open, so it is listed. Only a session with no
                 // process on record goes by age. A browser tab's helper removes its row when the tab closes.
+                // A finish you have not read is parked, not thrown away: a resume of the session brings it back.
                 bool stale = now - s.Ts > DayMs && !s.IsBrowser && (s.Pid <= 0 || procs.Count == 0);
-                if (stale || IsDead(s, procs)) { TryDelete(f); lastGood.Remove(f); continue; }
+                if (stale || IsDead(s, procs)) { Park(s, f); lastGood.Remove(f); continue; }
                 list.Add(s);
             }
-            ScanAntigravity(list, procs);
-
-            MatchWindows(list, procs);
+            if (!Isolated) { ScanAntigravity(list, procs); MatchWindows(list, procs); }
             IntPtr fg = Native.GetForegroundWindow();
-            bool seenChanged = false;
+
+            // What is read. Only these make a finished turn read: a mark (menu, or a request in marks\), a new prompt
+            // (a new ts), and the session's window staying in front for 15 seconds with you at the keyboard.
+            // A click, or a window that happened to be in front when the turn ended, does not.
+            var byId = new Dictionary<string, Session>();
+            foreach (var s in list) byId[s.Id] = s;
+            bool readChanged = Marks.Apply(marksDir, byId, reads, now, Log) > 0;
+            long idle = Native.IdleMs();
             foreach (var s in list)
             {
-                if (s.State != "done") continue;
-                long at;
-                if (seenAt.TryGetValue(s.Id, out at) && at == s.Ts) s.Seen = true;
-                // A reply that ends on a question stays "needs you" until you answer it (or mark it seen yourself):
-                // having its window in front is how the question got missed.
-                else if (!s.Asks && Looking(s, fg)) { seenAt[s.Id] = s.Ts; s.Seen = true; seenChanged = true; }
+                s.Front = s.IsBrowser ? BrowserFront(s, fg, procs) : Looking(s, fg);
+                s.Seen = false;
+                if (s.State != "done" && s.State != "failed") continue;
+                if (reads.IsRead(s.Id, s.Ts)) { s.Seen = true; continue; }
+                if (s.State == "done" && s.Asks) continue; // a question is not read away: only your answer ends it
+                if (reads.Watch(s.Id, s.Ts, s.Front, now, idle)) { s.Seen = true; readChanged = true; }
             }
+            // Sessions of the other PCs: the cloud decides what is unread, so they skip the read rules above.
+            if (remoteOn) list.AddRange(RemoteRows.Load(home, now / 1000));
+            RemoteRows.Prune(remoteMarksDir);
             // Antigravity has one window and shows one conversation in it, so a click can only ever bring up
             // that one. It gets the only row; MatchWindows marked it. The others are not listed.
             offBoard.Clear();
@@ -467,17 +961,11 @@ namespace Amberlight
                 if (gone) offBoard.Add(s.Id);
                 return gone;
             });
-            if (seenChanged) SaveSeen();
+            if (readChanged) SaveSeen();
 
-            var fresh = new List<Session>();
-            foreach (var s in list)
-            {
-                string prev;
-                lastState.TryGetValue(s.Id, out prev);
-                if (!firstScan && s.State != prev && s.Waiting) fresh.Add(s);
-                lastState[s.Id] = s.State;
-            }
-            firstScan = false;
+            List<Session> fresh;
+            var toast = alerts.Decide(list, DateTime.Now, out fresh);
+            if (alerts.Dirty) { alerts.Dirty = false; SaveIni(); }
 
             // Once the owner has put things in an order, a project seen for the first time joins at the end,
             // the way a new browser tab does, and nothing that was placed moves.
@@ -486,6 +974,7 @@ namespace Amberlight
                 bool added = false;
                 foreach (var s in list)
                 {
+                    if (s.Remote) continue; // remote rows follow the local ones, in their own order
                     string k = Key(s);
                     if (order.Contains(k)) continue;
                     order.Add(k);
@@ -495,7 +984,7 @@ namespace Amberlight
             }
             list.Sort(BySlot);
             sessions = list;
-            if (fresh.Count > 0) Announce(fresh, fg);
+            if (toast.Count > 0) Announce(toast);
             ApplyStatus();
             FitHeight();
             if (hover >= sessions.Count) hover = -1;
@@ -511,6 +1000,18 @@ namespace Amberlight
         // The owner's order first; what they have not placed goes by name, as the whole list does until they drag something.
         int BySlot(Session a, Session b)
         {
+            if (sortUrgency)
+            {
+                int u = Attn.Urgency(a, b);
+                if (u != 0) return u;
+            }
+            if (a.Remote != b.Remote) return a.Remote ? 1 : -1; // remote chips come after the local ones
+            if (a.Remote)
+            {
+                int rc = string.Compare(a.Pc, b.Pc, StringComparison.OrdinalIgnoreCase);
+                if (rc == 0) rc = string.Compare(a.Project, b.Project, StringComparison.OrdinalIgnoreCase);
+                return rc != 0 ? rc : a.Id.CompareTo(b.Id);
+            }
             string ka = Key(a), kb = Key(b);
             if (ka != kb)
             {
@@ -556,7 +1057,7 @@ namespace Amberlight
         // The session that has waited on you longest, then on each further call the next longest, round again.
         internal void NextWaiting()
         {
-            var waiting = sessions.Where(s => s.Waiting).OrderBy(s => s.Since).ToList();
+            var waiting = sessions.Where(s => s.Waiting).OrderBy(s => Attn.Rank(s.Kind)).ThenBy(s => s.Since).ToList();
             if (waiting.Count == 0) return;
             int i = waiting.FindIndex(s => s.Id == lastNext);
             var next = waiting[(i + 1) % waiting.Count];
@@ -589,7 +1090,8 @@ namespace Amberlight
                     TabId = Num(d, "tab"),
                     Browser = Str(d, "browser"),
                     TabTitle = Str(d, "tabTitle"),
-                    Seen = Str(d, "seen") == "True", // browser tabs: the extension saw you look at the finished reply
+                    Ran = Num(d, "ran"),
+                    Bg = Num(d, "bg"),
                 };
                 if (s.Id.Length == 0) return null;
                 if (s.Project.Length == 0) s.Project = "(unknown project)";
@@ -608,6 +1110,67 @@ namespace Amberlight
         static bool Looking(Session s, IntPtr fg)
         {
             return s.Window != IntPtr.Zero && s.Window == fg && (!s.IsAntigravity || s.Shown);
+        }
+
+        // A browser chat tab is in front when the foreground window is its browser's and shows this tab's title.
+        static bool BrowserFront(Session s, IntPtr fg, Dictionary<uint, ProcInfo> procs)
+        {
+            if (s.TabTitle.Length == 0 || fg == IntPtr.Zero) return false;
+            if (!TitleOf(fg).StartsWith(s.TabTitle + " ", StringComparison.Ordinal)) return false;
+            uint owner;
+            Native.GetWindowThreadProcessId(fg, out owner);
+            return Family(s, procs).Contains(owner);
+        }
+
+        static string TitleOf(IntPtr h)
+        {
+            var sb = new StringBuilder(512);
+            Native.GetWindowText(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        // The helper's process and the ones above it, up to the browser: what a browser window of this tab belongs to.
+        static HashSet<uint> Family(Session s, Dictionary<uint, ProcInfo> procs)
+        {
+            var family = new HashSet<uint>();
+            uint pid = (uint)s.Pid;
+            for (int depth = 0; depth < 5 && pid != 0 && family.Add(pid); depth++)
+            {
+                ProcInfo p;
+                if (!procs.TryGetValue(pid, out p) || StopAt.Contains(p.Exe.ToLowerInvariant())) { family.Remove(pid); break; }
+                pid = p.Parent;
+            }
+            return family;
+        }
+
+        // A finish nobody has read is kept for when its session comes back; anything else is deleted.
+        void Park(Session s, string f)
+        {
+            bool keep = !demo && (s.State == "done" || s.State == "failed") && !s.IsBrowser && !reads.IsRead(s.Id, s.Ts);
+            if (keep)
+            {
+                try
+                {
+                    Directory.CreateDirectory(parkDir);
+                    string dst = Path.Combine(parkDir, Path.GetFileName(f));
+                    if (File.Exists(dst)) File.Delete(dst);
+                    File.Move(f, dst);
+                    return;
+                }
+                catch { }
+            }
+            TryDelete(f);
+        }
+
+        void PruneParked()
+        {
+            try
+            {
+                if (!Directory.Exists(parkDir)) return;
+                foreach (var f in Directory.GetFiles(parkDir))
+                    if (DateTime.UtcNow - File.GetLastWriteTimeUtc(f) > TimeSpan.FromDays(7)) File.Delete(f);
+            }
+            catch { }
         }
 
         // ---------- Antigravity ----------
@@ -663,7 +1226,7 @@ namespace Amberlight
                 if (t.Parsed == null) continue;
 
                 var s = t.Parsed.Copy(); // the scan fills in the window and "seen" on its own copy
-                if (old) { s.Seen = s.State == "done"; if (!s.Seen) s.State = "ready"; }
+                if (old) Age(s);
                 else if (s.Working && s.Asked.Length > 0 && quiet > (s.AskedSlow ? ApproveSlowMs : ApproveMs))
                 {
                     // The agent asked to run tools and at least one has not come back. A tool that runs writes its
@@ -678,6 +1241,9 @@ namespace Amberlight
             }
             foreach (var k in transcripts.Keys.Where(k => !live.Contains(k)).ToList()) transcripts.Remove(k);
         }
+
+        // A conversation untouched for a day: what was still going has stopped, but a finish stays unread until you read it.
+        internal static void Age(Session s) { if (s.State != "done") s.State = "ready"; }
 
         // Antigravity rewrites annotations\<id>.pbtxt when you open a conversation (it holds the time you last did).
         static DateTime Opened(string id)
@@ -998,24 +1564,24 @@ namespace Amberlight
 
         // ---------- signalling ----------
 
-        void Announce(List<Session> fresh, IntPtr fg)
+        // One toast and one taskbar flash for the events Alerts chose (level 1: needs you, failed, or a watched finish).
+        void Announce(List<Session> alert)
         {
-            var show = fresh.Where(s => !Looking(s, fg)).ToList();
-            if (show.Count == 0) return; // you are already looking at it
-            if (fg != Handle) Flash(true);
-            if (!notifyOn) return;
+            if (alert.Count == 0) return;
+            if (Native.GetForegroundWindow() != Handle) Flash(true);
             string title, text;
-            if (show.Count == 1)
+            if (alert.Count == 1)
             {
-                var s = show[0];
-                title = s.State == "needs" ? s.Project + " needs you" : s.Project + " is done, your turn";
-                text = s.State == "needs" ? Join(s.Detail, s.Conversation) : FirstOf(s.Conversation, s.Task);
+                var s = alert[0];
+                Kind k = s.Kind;
+                title = s.Project + (k == Kind.Needs ? " needs you" : k == Kind.Failed ? " failed" : " finished");
+                text = k == Kind.New ? FirstOf(s.Conversation, s.Task) : Join(s.Detail, s.Conversation);
                 balloonSessionId = s.Id;
             }
             else
             {
-                title = show.Count + " sessions are waiting on you";
-                text = string.Join(", ", show.Select(s => s.Project));
+                title = alert.Count + " sessions need your attention";
+                text = string.Join(", ", alert.Select(s => s.Project));
                 balloonSessionId = null;
             }
             tray.ShowBalloonTip(8000, title, FirstOf(text, "Click to jump to it"), ToolTipIcon.None);
@@ -1023,17 +1589,20 @@ namespace Amberlight
 
         void ApplyStatus()
         {
-            int waiting = sessions.Count(s => s.Waiting);
-            int working = sessions.Count(s => s.Working);
-            if (waiting == 0 && flashing) Flash(false);
-            string sig = waiting + "/" + working + "/" + sessions.Count;
+            int needs = sessions.Count(s => s.Kind == Kind.Needs), failed = sessions.Count(s => s.Kind == Kind.Failed);
+            int fresh = sessions.Count(s => s.Kind == Kind.New), working = sessions.Count(s => s.Working);
+            int badgeNew = alerts.Level2 ? fresh : 0; // level 2 off: new results stay blue on the rows but are not counted on the badge
+            if (needs + failed == 0 && flashing) Flash(false);
+            string sig = needs + "/" + failed + "/" + badgeNew + "/" + fresh + "/" + working + "/" + sessions.Count;
             if (sig == appliedSig) return;
             appliedSig = sig;
 
-            string summary = Summary(waiting, working);
-            Text = waiting > 0 ? "Amberlight (" + waiting + " waiting)" : "Amberlight";
-            Color c = waiting > 0 ? Amber : working > 0 ? Green : Grey;
-            int n = waiting > 0 ? waiting : working;
+            string summary = Attn.Summary(sessions);
+            Text = needs + failed + fresh > 0 ? "Amberlight (" + summary + ")" : "Amberlight";
+            Kind top = needs > 0 ? Kind.Needs : failed > 0 ? Kind.Failed : badgeNew > 0 ? Kind.New : working > 0 ? Kind.Working : Kind.Idle;
+            Color c = Attn.Fill(top);
+            int n = needs + failed + badgeNew;
+            if (n == 0) n = working;
 
             int iconPx = Native.SmallIconSize(dpi);
             IntPtr th = Art.StatusIcon(c, n, iconPx);
@@ -1046,14 +1615,14 @@ namespace Amberlight
             if (taskbar == null) return;
             try
             {
-                IntPtr ov = (waiting > 0 || working > 0) ? Art.StatusIcon(c, n, iconPx) : IntPtr.Zero;
+                IntPtr ov = top != Kind.Idle ? Art.StatusIcon(c, n, iconPx) : IntPtr.Zero;
                 taskbar.SetOverlayIcon(Handle, ov, summary);
                 if (overlayIcon != IntPtr.Zero) Native.DestroyIcon(overlayIcon);
                 overlayIcon = ov;
-                if (waiting > 0 || working > 0)
+                if (needs > 0 || failed > 0 || working > 0)
                 {
                     taskbar.SetProgressValue(Handle, 100, 100);
-                    taskbar.SetProgressState(Handle, waiting > 0 ? TBPF.PAUSED : TBPF.NORMAL); // yellow : green
+                    taskbar.SetProgressState(Handle, needs > 0 ? TBPF.PAUSED : failed > 0 ? TBPF.ERROR : TBPF.NORMAL); // yellow : red : green
                 }
                 else taskbar.SetProgressState(Handle, TBPF.NOPROGRESS);
                 taskbar.SetThumbnailTooltip(Handle, tip);
@@ -1070,14 +1639,6 @@ namespace Amberlight
             fi.uCount = on ? 3u : 0u;
             Native.FlashWindowEx(ref fi);
             flashing = on;
-        }
-
-        static string Summary(int waiting, int working)
-        {
-            var parts = new List<string>();
-            if (waiting > 0) parts.Add(waiting + " waiting on you");
-            if (working > 0) parts.Add(working + " working");
-            return parts.Count > 0 ? string.Join(" · ", parts) : "all idle";
         }
 
         // ---------- actions ----------
@@ -1097,20 +1658,37 @@ namespace Amberlight
                 mk("api-gateway", "claude-vscode", "needs", "Wants to use Bash", "Fix the flaky retry test", "The retry test fails about one run in five on CI. Find out why.", 48),
                 mk("billing-service", "claude-vscode", "working", "", "Move invoices to the v2 schema", "Move the invoices table to the v2 schema and keep the old columns until the cutover.", 12 * 60),
                 mk("docs-site", "cli", "done", "", "Rewrite the quick-start guide", "Rewrite the quick-start so a new user gets to a first run in five minutes.", 3 * 60),
+                mk("export-job", "claude-vscode", "failed", "API error: rate limit", "Nightly export", "Run the nightly export and compare the row counts.", 25 * 60),
                 mk("firmware", "claude-vscode", "working", "", "Port the display driver to the new board", "Port the display driver to the rev C board and keep the old one building.", 41 * 60),
                 mk("Gemini", "browser", "done", "", "", "Compare three ways to cache search results", 65 * 60),
+                mk("legacy-importer", "cli", "done", "", "Tidy the importer tests", "Tidy the importer tests.", 5 * 3600),
                 mk("mobile-app", "claude-vscode", "done", "Should the sync queue survive a sign-out?", "Offline sync design", "Design offline sync for the notes screen.", 2 * 60),
+                mk("scratch-pad", "claude-vscode", "ready", "", "", "", 0),
             };
-            list[5].Browser = "Chrome";
-            list[5].Seen = true; // finished, and already looked at
-            list[6].Asks = true; // finished on a question: it waits until you answer
+            list[6].Browser = "Chrome";
+            list[7].Seen = true;  // finished, and read
+            list[8].Asks = true;  // finished on a question: it waits until you answer
             return list;
+        }
+
+        // Opens a remote row's DashLamp page: handed to Windows as a URL (never as a command line), and only if it is https
+        // (or http://localhost). Tests swap UrlOpener so nothing is launched.
+        internal static Action<string> UrlOpener = url =>
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+        };
+
+        internal static bool OpenUrl(string url)
+        {
+            if (!RemoteRows.SafeUrl(url)) return false;
+            UrlOpener(url);
+            return true;
         }
 
         internal void Jump(Session s)
         {
             if (demo) return;
-            if (s.State == "done" && !s.Asks) { seenAt[s.Id] = s.Ts; s.Seen = true; SaveSeen(); }
+            if (s.Remote) { Log("jump remote: " + (OpenUrl(s.Url) ? "opened its DashLamp page" : "no usable address")); return; }
             if (s.IsBrowser) Log("jump " + s.Project + " (" + s.Browser + "): " + JumpToTab(s));
             else if (s.Window != IntPtr.Zero && Native.IsWindow(s.Window))
                 Log("jump " + s.Project + " -> 0x" + s.Window.ToInt64().ToString("X") + ": " + Native.Focus(s.Window));
@@ -1228,15 +1806,7 @@ namespace Amberlight
         static IntPtr BrowserWindow(Session s)
         {
             if (s.TabTitle.Length == 0) return IntPtr.Zero;
-            var procs = Native.Processes();
-            var family = new HashSet<uint>();
-            uint pid = (uint)s.Pid;
-            for (int depth = 0; depth < 5 && pid != 0 && family.Add(pid); depth++)
-            {
-                ProcInfo p;
-                if (!procs.TryGetValue(pid, out p) || StopAt.Contains(p.Exe.ToLowerInvariant())) { family.Remove(pid); break; }
-                pid = p.Parent;
-            }
+            var family = Family(s, Native.Processes());
             IntPtr found = IntPtr.Zero;
             Native.EnumWindows((h, l) =>
             {
@@ -1262,6 +1832,7 @@ namespace Amberlight
         // the conversation moves again.
         void Forget(Session s)
         {
+            if (s.Remote) return; // its file is DashLamp's
             if (s.IsAntigravity) { hidden[s.Id] = s.Ts; return; }
             TryDelete(s.FilePath);
             lastGood.Remove(s.FilePath);
@@ -1300,26 +1871,38 @@ namespace Amberlight
                 FitHeight();
                 SaveIni();
             });
-            var pop = new ToolStripMenuItem("Pop-up notifications", null, (s, e) => { notifyOn = !notifyOn; SaveIni(); });
-            var start = new ToolStripMenuItem("Start with Windows", null, (s, e) => SetStartup(!StartupOn()));
-            var seenAll = new ToolStripMenuItem("Mark all finished as seen", null, (s, e) =>
+            var lvl1 = new ToolStripMenuItem("Toast and taskbar flash when one needs you or fails", null, (s, e) => { alerts.Level1 = !alerts.Level1; SaveIni(); });
+            var lvl2 = new ToolStripMenuItem("Count new results on the taskbar badge", null, (s, e) => { alerts.Level2 = !alerts.Level2; appliedSig = null; SaveIni(); Scan(); });
+            var quiet = new ToolStripMenuItem("Quiet hours (no toast, no flash)");
+            foreach (var spec in new[] { "off", "22:00-07:00", "21:00-08:00", "23:00-06:00", "00:00-08:00" })
             {
-                foreach (var x in sessions.Where(x => x.State == "done")) seenAt[x.Id] = x.Ts;
-                SaveSeen();
-                Scan();
-            });
+                string v = spec;
+                var item = new ToolStripMenuItem(v == "off" ? "Off" : v.Replace("-", " to "), null, (s, e) =>
+                {
+                    int f, t;
+                    if (Alerts.ParseQuiet(v, out f, out t)) { alerts.QuietFrom = f; alerts.QuietTo = t; } else alerts.QuietFrom = alerts.QuietTo = -1;
+                    SaveIni();
+                });
+                item.Tag = v;
+                quiet.DropDownItems.Add(item);
+            }
+            var remoteItem = new ToolStripMenuItem("Show sessions from my other PCs", null, (s, e) => { remoteOn = !remoteOn; SaveIni(); Scan(); });
+            var urgent = new ToolStripMenuItem("Order sessions by urgency (needs you first)", null, (s, e) => { sortUrgency = !sortUrgency; SaveIni(); Scan(); });
+            var start = new ToolStripMenuItem("Start with Windows", null, (s, e) => SetStartup(!StartupOn()));
+            var readAll = new ToolStripMenuItem("Mark all read", null, (s, e) => MarkAllRead());
             var clear = new ToolStripMenuItem("Clear idle sessions", null, (s, e) =>
             {
-                foreach (var x in sessions.Where(x => x.State == "ready" || (x.State == "done" && x.Seen)).ToList()) Forget(x);
+                foreach (var x in sessions.Where(x => !x.Remote && (x.Kind == Kind.Ready || x.Kind == Kind.Idle)).ToList()) Forget(x);
                 Scan();
             });
             var folder = new ToolStripMenuItem("Open status folder", null, (s, e) => Process.Start("explorer.exe", statusDir));
             var quit = new ToolStripMenuItem("Quit Amberlight", null, (s, e) => Quit());
             boardMenu.Items.AddRange(new ToolStripItem[] { show, new ToolStripSeparator(), stripOn, dockTo, pin, hide, stripTop, twoRows, new ToolStripSeparator(),
-                byName, hotkey, top, fit, pop, start, new ToolStripSeparator(), seenAll, clear, folder, new ToolStripSeparator(), quit });
+                byName, hotkey, top, fit, urgent, remoteItem, new ToolStripSeparator(), lvl1, lvl2, quiet, start, new ToolStripSeparator(), readAll, clear, folder, new ToolStripSeparator(), quit });
             boardMenu.Opening += (s, e) =>
             {
-                top.Checked = keepOnTop; fit.Checked = autoHeight; pop.Checked = notifyOn; start.Checked = StartupOn();
+                top.Checked = keepOnTop; fit.Checked = autoHeight; lvl1.Checked = alerts.Level1; lvl2.Checked = alerts.Level2; urgent.Checked = sortUrgency; remoteItem.Checked = remoteOn; start.Checked = StartupOn();
+                foreach (ToolStripMenuItem q in quiet.DropDownItems) q.Checked = (string)q.Tag == alerts.QuietText;
                 stripOn.Checked = opt.On; pin.Checked = opt.Pin; hide.Checked = opt.Hide; stripTop.Checked = opt.OnTop || opt.Hide; hotkey.Checked = hotkeyOn;
                 dockTo.Enabled = pin.Enabled = hide.Enabled = twoRows.Enabled = opt.On;
                 twoRows.Checked = opt.TwoRows;
@@ -1348,9 +1931,19 @@ namespace Amberlight
             rowMenu = new ContextMenuStrip();
             rowMenu.Closed += MenuClosed;
             var jump = new ToolStripMenuItem("Jump to its window", null, (s, e) => { if (menuSession != null) Jump(menuSession); });
-            var seen = new ToolStripMenuItem("Mark as seen", null, (s, e) =>
+            var read = new ToolStripMenuItem("Mark read", null, (s, e) => { if (menuSession != null) MarkRead(menuSession); });
+            var unread = new ToolStripMenuItem("Mark unread", null, (s, e) => { if (menuSession != null) MarkUnread(menuSession); });
+            var mute = new ToolStripMenuItem("Mute notifications for this session", null, (s, e) =>
             {
-                if (menuSession != null) { seenAt[menuSession.Id] = menuSession.Ts; SaveSeen(); Scan(); }
+                if (menuSession == null) return;
+                if (!alerts.Muted.Remove(menuSession.Id)) alerts.Muted.Add(menuSession.Id);
+                SaveIni();
+            });
+            var watch = new ToolStripMenuItem("Watch this one (toast when it next finishes)", null, (s, e) =>
+            {
+                if (menuSession == null) return;
+                if (!alerts.Watched.Remove(menuSession.Id)) alerts.Watched.Add(menuSession.Id);
+                SaveIni();
             });
             var explore = new ToolStripMenuItem("Open project folder", null, (s, e) =>
             {
@@ -1358,15 +1951,50 @@ namespace Amberlight
             });
             var remove = new ToolStripMenuItem("Remove from list", null, (s, e) => { if (menuSession != null) RemoveSession(menuSession); });
             var close = new ToolStripMenuItem("Close its window", null, (s, e) => { if (menuSession != null) CloseSession(menuSession); });
-            rowMenu.Items.AddRange(new ToolStripItem[] { jump, seen, explore, new ToolStripSeparator(), close, remove });
+            rowMenu.Items.AddRange(new ToolStripItem[] { jump, read, unread, new ToolStripSeparator(), mute, watch, new ToolStripSeparator(), explore, close, remove });
             rowMenu.Opening += (s, e) =>
             {
-                seen.Enabled = menuSession != null && menuSession.State == "done" && !menuSession.Seen;
+                bool rem = menuSession != null && menuSession.Remote;
+                jump.Text = rem ? "Open on DashLamp" : "Jump to its window";
+                remove.Enabled = !rem;
+                var k = menuSession == null ? Kind.Idle : menuSession.Kind;
+                read.Enabled = k == Kind.New || k == Kind.Failed;
+                unread.Enabled = menuSession != null && menuSession.Seen && (menuSession.State == "done" || menuSession.State == "failed");
+                mute.Checked = menuSession != null && alerts.Muted.Contains(menuSession.Id);
+                watch.Checked = menuSession != null && alerts.Watched.Contains(menuSession.Id);
                 explore.Enabled = menuSession != null && Directory.Exists(menuSession.ProjectDir);
                 string what = menuSession == null || demo ? "" : CloseWhat(menuSession);
                 close.Text = what.Length > 0 ? what : "Close its window";
                 close.Enabled = what.Length > 0;
             };
+        }
+
+        internal void MarkRead(Session s)
+        {
+            if (s.Remote) { RemoteRows.WriteMark(remoteMarksDir, "read", s); return; }
+            if (reads.MarkRead(s.Id, s.Ts)) { SaveSeen(); Scan(); }
+        }
+
+        internal void MarkUnread(Session s)
+        {
+            if (s.State != "done" && s.State != "failed") return;
+            if (s.Remote) { RemoteRows.WriteMark(remoteMarksDir, "unread", s); return; }
+            bool did = reads.MarkUnread(s.Id, s.Ts);
+            if (did) SaveSeen();
+            Scan();
+        }
+
+        // Every new result and failure; a question that is waiting is not touched.
+        internal void MarkAllRead()
+        {
+            bool any = false;
+            foreach (var x in sessions.Where(x => x.Kind == Kind.New || x.Kind == Kind.Failed))
+            {
+                if (x.Remote) RemoteRows.WriteMark(remoteMarksDir, "read", x);
+                else any |= reads.MarkRead(x.Id, x.Ts);
+            }
+            if (any) SaveSeen();
+            Scan();
         }
 
         // A strip setting changed from the menu: move or re-dock it, and remember.
@@ -1469,7 +2097,6 @@ namespace Amberlight
         {
             var g = e.Graphics;
             int w = ClientSize.Width;
-            int waiting = sessions.Count(s => s.Waiting), working = sessions.Count(s => s.Working);
 
             if (sessions.Count == 0)
                 TextRenderer.DrawText(g, "Sessions show up when they start or when you send them a message.", fSmall,
@@ -1487,9 +2114,9 @@ namespace Amberlight
             // The header goes on last, over any row that has scrolled up underneath it.
             using (var b = new SolidBrush(Theme.Bg)) g.FillRectangle(b, 0, 0, w, headH);
             var head = new Rectangle(pad, 0, w - pad * 2, headH);
-            Color hc = waiting > 0 ? Theme.AmberText : working > 0 ? Theme.GreenText : Theme.Dim;
+            Color hc = Attn.TextOn(Attn.Top(sessions), Theme.Light);
             bool cut = headH + sessions.Count * rowH > ClientSize.Height;
-            TextRenderer.DrawText(g, sessions.Count == 0 ? "No sessions yet" : Summary(waiting, working), fHead, head, hc, One);
+            TextRenderer.DrawText(g, sessions.Count == 0 ? "No sessions yet" : Attn.Summary(sessions), fHead, head, hc, One);
             TextRenderer.DrawText(g, cut ? "scroll to see all " + sessions.Count : "click a row to jump to it", fSmall, head, Theme.Dim,
                 One | TextFormatFlags.Right);
             using (var p = new Pen(Theme.Divider)) g.DrawLine(p, 0, headH - 1, w, headH - 1);
@@ -1523,7 +2150,14 @@ namespace Amberlight
                 var d = File.ReadAllLines(iniPath).Select(l => l.Split(new[] { '=' }, 2)).Where(p => p.Length == 2)
                             .ToDictionary(p => p[0].Trim(), p => p[1].Trim());
                 string v;
-                if (d.TryGetValue("notify", out v)) notifyOn = v != "0";
+                if (d.TryGetValue("notify", out v)) alerts.Level1 = v != "0";
+                if (d.TryGetValue("level2", out v)) alerts.Level2 = v != "0";
+                if (d.TryGetValue("urgency", out v)) sortUrgency = v != "0";
+                if (d.TryGetValue("remote", out v)) remoteOn = v != "0";
+                int qf, qt;
+                if (d.TryGetValue("quiet", out v) && Alerts.ParseQuiet(v, out qf, out qt)) { alerts.QuietFrom = qf; alerts.QuietTo = qt; }
+                if (d.TryGetValue("mute", out v)) foreach (var id in v.Split(',')) if (id.Length > 0) alerts.Muted.Add(id);
+                if (d.TryGetValue("watch", out v)) foreach (var id in v.Split(',')) if (id.Length > 0) alerts.Watched.Add(id);
                 if (d.TryGetValue("top", out v)) keepOnTop = v == "1";
                 if (d.TryGetValue("strip", out v)) opt.On = v != "0";
                 if (d.TryGetValue("stripedge", out v)) opt.Top = v == "top";
@@ -1547,33 +2181,12 @@ namespace Amberlight
             catch { }
         }
 
-        // Which finished sessions you've already looked at, so a restart doesn't turn them amber again.
-        void LoadSeen()
-        {
-            try
-            {
-                if (!File.Exists(seenPath)) return;
-                foreach (var line in File.ReadAllLines(seenPath))
-                {
-                    var p = line.Split(' ');
-                    long ts;
-                    if (p.Length == 2 && long.TryParse(p[1], out ts)) seenAt[p[0]] = ts;
-                }
-            }
-            catch { }
-        }
-
         void SaveSeen()
         {
             if (demo) return;
-            try
-            {
-                var live = new HashSet<string>(sessions.Select(s => s.Id));
-                live.UnionWith(offBoard); // off the board, but still there: forgetting one would turn it amber again
-                foreach (var k in seenAt.Keys.Where(k => sessions.Count > 0 && !live.Contains(k)).ToList()) seenAt.Remove(k);
-                File.WriteAllLines(seenPath, seenAt.Select(kv => kv.Key + " " + kv.Value));
-            }
-            catch { }
+            var live = new HashSet<string>(sessions.Select(s => s.Id));
+            live.UnionWith(offBoard); // off the board, but still there: forgetting one would turn it unread again
+            reads.Save(seenPath, sessions.Count > 0 ? live : null);
         }
 
         internal void SaveIni()
@@ -1586,7 +2199,9 @@ namespace Amberlight
                 {
                     "x=" + b.X, "y=" + b.Y, "w=" + b.Width, "h=" + b.Height,
                     "fit=" + (autoHeight && !(IsHandleCreated && Native.Arranged(Handle)) ? "1" : "0"),
-                    "top=" + (keepOnTop ? "1" : "0"), "notify=" + (notifyOn ? "1" : "0"),
+                    "top=" + (keepOnTop ? "1" : "0"), "notify=" + (alerts.Level1 ? "1" : "0"), "level2=" + (alerts.Level2 ? "1" : "0"),
+                    "urgency=" + (sortUrgency ? "1" : "0"), "remote=" + (remoteOn ? "1" : "0"), "quiet=" + alerts.QuietText,
+                    "mute=" + string.Join(",", alerts.Muted.Take(100)), "watch=" + string.Join(",", alerts.Watched.Take(100)),
                     "strip=" + (opt.On ? "1" : "0"), "stripedge=" + (opt.Top ? "top" : "bottom"), "stripscreen=" + opt.Screen,
                     "strippin=" + (opt.Pin ? "1" : "0"), "striphide=" + (opt.Hide ? "1" : "0"), "striptop=" + (opt.OnTop ? "1" : "0"),
                     "striprows=" + (opt.TwoRows ? "2" : "1"),
@@ -1602,21 +2217,21 @@ namespace Amberlight
     static class Theme
     {
         public static bool Light;
-        public static Color Bg, RowHover, Divider, Fg, Dim, PillIdle, PillIdleText, Chip, ChipHover, Accent, AmberText, GreenText;
-        public static readonly Color OnLit = Color.FromArgb(30, 30, 30); // text on an amber or green fill, in either mode
+        public static bool? Force; // --light / --dark: for pictures
+        public static Color Bg, RowHover, Divider, Fg, Dim, PillIdle, PillIdleText, Chip, ChipHover, Accent, AmberText, GreenText, RedText, BlueText;
+        public static readonly Color OnLit = Color.FromArgb(30, 30, 30); // text on an amber, red, blue or green fill, in either mode
 
         static Theme() { Load(); }
 
         public static void Load()
         {
-            Light = Reg(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0) == 1;
+            Light = Force.HasValue ? Force.Value : Reg(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0) == 1;
             if (Light)
             {
                 Bg = Color.FromArgb(243, 243, 243); RowHover = Color.FromArgb(230, 230, 232); Divider = Color.FromArgb(208, 208, 212);
                 Fg = Color.FromArgb(27, 27, 27); Dim = Color.FromArgb(96, 96, 102);
                 PillIdle = Color.FromArgb(216, 216, 221); PillIdleText = Color.FromArgb(60, 60, 66);
                 Chip = Color.FromArgb(226, 226, 230); ChipHover = Color.FromArgb(210, 210, 216);
-                AmberText = Color.FromArgb(146, 92, 0); GreenText = Color.FromArgb(26, 127, 55);
             }
             else
             {
@@ -1624,8 +2239,9 @@ namespace Amberlight
                 Fg = Color.FromArgb(236, 236, 236); Dim = Color.FromArgb(150, 150, 156);
                 PillIdle = Color.FromArgb(66, 68, 74); PillIdleText = Color.FromArgb(206, 206, 212);
                 Chip = Color.FromArgb(46, 47, 52); ChipHover = Color.FromArgb(64, 65, 72);
-                AmberText = Board.Amber; GreenText = Board.Green;
             }
+            AmberText = Attn.TextOn(Kind.Needs, Light); RedText = Attn.TextOn(Kind.Failed, Light);
+            BlueText = Attn.TextOn(Kind.New, Light); GreenText = Attn.TextOn(Kind.Working, Light);
             int abgr = Reg(@"Software\Microsoft\Windows\DWM", "AccentColor", unchecked((int)0xFFD47800)); // stored as A B G R
             Accent = Color.FromArgb(abgr & 0xFF, (abgr >> 8) & 0xFF, (abgr >> 16) & 0xFF);
         }
@@ -1678,38 +2294,36 @@ namespace Amberlight
             var widest = TextRenderer.MeasureText("NEEDS YOU", State, Size.Empty, TextFormatFlags.NoPadding);
             pillW = widest.Width + S(26);
             pillH = widest.Height + S(10);
-            elapsedW = TextRenderer.MeasureText("23h 59m", Small, Size.Empty, TextFormatFlags.NoPadding).Width;
+            elapsedW = Math.Max(TextRenderer.MeasureText("Finished \u00b7 59 min ago", Small, Size.Empty, TextFormatFlags.NoPadding).Width,
+                                TextRenderer.MeasureText("Background job \u00b7 59 min", Small, Size.Empty, TextFormatFlags.NoPadding).Width);
         }
 
         int S(int v) { return (int)Math.Round(v * scale); }
 
         public void Dispose() { Name.Dispose(); State.Dispose(); Small.Dispose(); }
 
-        // Finished on a question, and not yet answered: it reads NEEDS YOU, not YOUR TURN.
-        public static bool Asking(Session s) { return s.State == "done" && s.Asks && !s.Seen; }
+        // Finished on a question, and not yet answered: it reads NEEDS YOU. Reading it does not answer it.
+        public static bool Asking(Session s) { return s.State == "done" && s.Asks; }
 
-        public static string Label(Session s)
-        {
-            return s.State == "needs" || Asking(s) ? "NEEDS YOU" : s.State == "done" ? (s.Seen ? "IDLE" : "YOUR TURN")
-                 : s.State == "working" ? "WORKING" : "READY";
-        }
+        public static string Label(Session s) { return Attn.Label(s.Kind); }
 
         // The app the session lives in: a folder name alone does not say where to look.
         public static string Where(Session s)
         {
-            return s.IsBrowser ? s.Browser : s.IsAntigravity ? "" : s.IsVsCode ? "VS Code" : "Terminal";
+            return s.Remote ? "remote \u00b7 " + s.Pc : s.IsBrowser ? s.Browser : s.IsAntigravity ? "" : s.IsVsCode ? "VS Code" : "Terminal";
         }
 
         public void Draw(Graphics g, Rectangle r, Session s, bool hot, long now, bool demo)
         {
             int w = r.Right, pad = Pad;
-            Color c = s.Waiting ? Board.Amber : s.Working ? Board.Green : Board.Grey;
+            Kind kind = s.Kind;
+            Color c = Attn.Fill(kind);
             if (hot) using (var b = new SolidBrush(Theme.RowHover)) g.FillRectangle(b, r);
-            if (s.Waiting) using (var b = new SolidBrush(Color.FromArgb(28, Board.Amber))) g.FillRectangle(b, r);
+            if (s.Waiting) using (var b = new SolidBrush(Color.FromArgb(28, c))) g.FillRectangle(b, r);
             using (var b = new SolidBrush(c)) g.FillRectangle(b, r.X, r.Y, stripe, r.Height);
 
             bool asking = Asking(s);
-            string el = s.Since > 0 ? Board.Elapsed(now - s.Since) : "";
+            string el = Attn.Why(s, now); // why it is lit, and since when
             int y1 = r.Y + vpad;
             int xr = w - pad;
             TextRenderer.DrawText(g, el, Small, new Rectangle(xr - elapsedW, y1, elapsedW, topH), Theme.Dim, One | TextFormatFlags.Right);
@@ -1717,6 +2331,7 @@ namespace Amberlight
             // The state is a solid pill, the same size and place on every row, so one look down the column reads them all.
             var pill = new Rectangle(xr - pillW, y1 + (topH - pillH) / 2, pillW, pillH);
             bool lit = s.Waiting || s.Working;
+            bool failed = kind == Kind.Failed;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var path = Art.RoundRect(pill, pillH / 2f))
             using (var b = new SolidBrush(lit ? c : Theme.PillIdle)) g.FillPath(b, path);
@@ -1736,15 +2351,15 @@ namespace Amberlight
             string sub = Board.FirstOf(s.Conversation, s.Task);
             if (s.State == "needs") sub = Board.Join(s.Detail, sub);
             if (s.IsAntigravity) sub = Board.FirstOf(sub, "Untitled conversation");
-            if (s.Window == IntPtr.Zero && !demo && !s.IsBrowser) sub = Board.Join(sub, "window not found");
+            if (s.Window == IntPtr.Zero && !demo && !s.IsBrowser && !s.Remote) sub = Board.Join(sub, "window not found");
             TextRenderer.DrawText(g, sub, Small, new Rectangle(x, y1 + line1 + S(2), Math.Max(0, xr - x), line2),
                 s.State == "needs" ? Theme.Fg : Theme.Dim, One);
 
             // The title of a chat is a few words. Your latest request says more, and gets the full width.
             string asked = s.Conversation.Length > 0 && s.Task != s.Conversation && !s.Task.StartsWith("<", StringComparison.Ordinal) ? s.Task : "";
             // When the session is the one asking, its question takes that line, in full brightness.
-            TextRenderer.DrawText(g, asking ? s.Detail : asked, Small, new Rectangle(x, y1 + topH + S(2), Math.Max(0, w - pad - x), line2),
-                asking ? Theme.Fg : Theme.Dim, One);
+            TextRenderer.DrawText(g, asking || failed ? s.Detail : asked, Small, new Rectangle(x, y1 + topH + S(2), Math.Max(0, w - pad - x), line2),
+                asking || failed ? Theme.Fg : Theme.Dim, One);
 
             using (var p = new Pen(Theme.Divider)) g.DrawLine(p, r.X + stripe, r.Bottom - 1, w, r.Bottom - 1);
         }
@@ -1764,7 +2379,10 @@ namespace Amberlight
         {
             public Session S;
             public Rectangle R;
-            public int NameW, ExtraW;     // what the name and the text after it would take in full
+            public int NameW, ExtraW, LabelW; // what the name and the text after it would take in full; LabelW: the state's word
+            public bool ShowLabel;
+            public int TagW;              // the "remote · pc" tag on a chip of another PC's session
+            public string Tag = "";
             public int Base;              // how much of that text the chip keeps even in a full row
             public int Name, ExtraGot, W; // what each of them got, and the whole chip
             public int Row;
@@ -1783,7 +2401,7 @@ namespace Amberlight
         readonly System.Windows.Forms.Timer anim = new System.Windows.Forms.Timer(), watch = new System.Windows.Forms.Timer();
         readonly Dictionary<string, long> pulse = new Dictionary<string, long>(); // session id -> when its chip stops pulsing
         List<Chip> chips = new List<Chip>();
-        Font fName, fText, fAge, fHead;
+        Font fName, fText, fAge, fHead, fLabel;
         int dpi = 96, ageW;
         float scale = 1f;
         Rectangle gripR, countR, chipsR, home; // home: where the bar sits when it is on show
@@ -1817,7 +2435,7 @@ namespace Amberlight
             dock = new Dock(this);
             dock.Replace += (s, e) => QueuePlace();
             dock.FullscreenChanged += (s, e) => ApplyTop();
-            card = new Card(owner.Demo);
+            card = new Card(owner.NoReserve);
             anim.Interval = 40;
             anim.Tick += (s, e) => Animate();
             watch.Interval = 100;
@@ -1849,11 +2467,12 @@ namespace Amberlight
         {
             dpi = d > 0 ? d : 96;
             scale = dpi / 96f;
-            var old = new[] { fName, fText, fAge, fHead };
+            var old = new[] { fName, fText, fAge, fHead, fLabel };
             float px = dpi / 72f;
             fName = new Font("Segoe UI Semibold", 9.5f * px, GraphicsUnit.Pixel);
             fText = new Font("Segoe UI", 9.5f * px, GraphicsUnit.Pixel);
             fAge = new Font("Segoe UI", 8.25f * px, GraphicsUnit.Pixel);
+            fLabel = new Font("Segoe UI Semibold", 8.25f * px, GraphicsUnit.Pixel);
             fHead = new Font("Segoe UI Semibold", 10f * px, GraphicsUnit.Pixel);
             foreach (var f in old) if (f != null) f.Dispose();
             ageW = Math.Max(Measure("59m", fAge), Measure("23h", fAge));
@@ -1886,7 +2505,7 @@ namespace Amberlight
             {
                 // While the owner carries it by the grip it floats; the room is taken when they let go. The demo
                 // never takes room: it runs beside a real copy, on a screen someone is using.
-                bool reserve = opt.Pin && !opt.Hide && !moving && !board.Demo;
+                bool reserve = opt.Pin && !opt.Hide && !moving && !board.NoReserve;
                 home = dock.Place(Where(), opt.Top, Thick(), reserve);
                 if (opt.Hide && concealed) Bounds = Sliver(); else concealed = false;
                 ApplyTop();
@@ -2014,7 +2633,6 @@ namespace Amberlight
 
         // ---------- what is on it ----------
 
-        static bool Asks(Session s) { return s.State == "needs" || RowKit.Asking(s); }
         static bool Calm(Session s) { return !s.Waiting && !s.Working; }
 
         // The board read the sessions again: lay the chips out for what it found.
@@ -2026,7 +2644,7 @@ namespace Amberlight
             if (news)
             {
                 foreach (var s in fresh) pulse[s.Id] = now + PulseMs;
-                peekUntil = now + PulseMs;
+                if (fresh.Any(s => s.Kind == Kind.Needs || s.Kind == Kind.Failed)) peekUntil = now + PulseMs; // a hidden strip comes out for level 1 only
                 anim.Start();
             }
             if (concealed) { Invalidate(); return; }
@@ -2048,8 +2666,7 @@ namespace Amberlight
         {
             var list = board.Sessions;
             int W = ClientSize.Width, H = ClientSize.Height;
-            int waiting = list.Count(s => s.Waiting), working = list.Count(s => s.Working);
-            head = waiting > 0 ? waiting + " waiting" : working > 0 ? working + " working" : list.Count == 0 ? "No sessions" : "All idle";
+            head = Attn.Summary(list);
             gripR = new Rectangle(0, 0, S(18), H);
             countR = new Rectangle(gripR.Right, 0, Measure(head, fHead) + S(14), H);
             int x = countR.Right, gap = S(4);
@@ -2059,6 +2676,8 @@ namespace Amberlight
             foreach (var s in list)
             {
                 var c = new Chip { S = s, NameW = Measure(s.Project, fName) };
+                c.LabelW = Measure(Attn.Label(s.Kind), fLabel);
+                if (s.Remote) { c.Tag = RowKit.Where(s); c.TagW = Math.Min(S(150), Measure(c.Tag, fAge)); }
                 // A browser tab is named after its site, and two sessions of one project share a name: neither
                 // name says which chat it is, so those chips also carry the start of what they are about.
                 bool vague = s.IsBrowser || list.Any(o => o != s && Board.Key(o) == Board.Key(s));
@@ -2173,8 +2792,9 @@ namespace Amberlight
             // The rest of what a waiting chip says is handed out afterwards, from what its row has left over.
             c.ExtraGot = level < 2 ? c.Base : 0;
             c.ShowAge = (level < 1 || !Calm(c.S)) && c.S.Since > 0;
+            c.ShowLabel = level < 1 || !Calm(c.S); // the state's word stays on every chip that is lit or working
             c.Name = c.NameW - cut;
-            c.W = S(9) + (c.S.Working ? S(13) : 0) + c.Name + (c.ExtraGot > 0 ? S(6) + c.ExtraGot : 0) + (c.ShowAge ? S(6) + ageW : 0) + S(9);
+            c.W = S(9) + (c.S.Working ? S(13) : 0) + c.Name + (c.ExtraGot > 0 ? S(6) + c.ExtraGot : 0) + (c.ShowAge ? S(6) + ageW : 0) + (c.ShowLabel ? S(6) + c.LabelW : 0) + (c.TagW > 0 ? S(6) + c.TagW : 0) + S(9);
         }
 
         static int Sum(List<Chip> cs, int from, int to, int gap)
@@ -2229,7 +2849,7 @@ namespace Amberlight
         {
             string about = Board.FirstOf(s.Conversation, s.Task);
             if (s.State == "needs") return Board.Join(s.Detail, about);
-            return RowKit.Asking(s) ? s.Detail : about;
+            return RowKit.Asking(s) || s.State == "failed" ? s.Detail : about;
         }
 
         // A chip shows one unit of time: the card and the list have the rest.
@@ -2246,11 +2866,11 @@ namespace Amberlight
             var g = e.Graphics;
             int W = ClientSize.Width, H = ClientSize.Height;
             var list = board.Sessions;
-            bool anyWaiting = list.Any(s => s.Waiting), anyWorking = list.Any(s => s.Working);
+            Kind top = Attn.Top(list);
             if (concealed)
             {
-                // Hidden, it is a line along the edge: amber while something waits on you.
-                using (var b = new SolidBrush(anyWaiting ? Board.Amber : Theme.Divider)) g.FillRectangle(b, ClientRectangle);
+                // Hidden, it is a line along the edge, in the colour of the most urgent thing on the list.
+                using (var b = new SolidBrush(Attn.Lit(top) ? Attn.Fill(top) : Theme.Divider)) g.FillRectangle(b, ClientRectangle);
                 return;
             }
             g.Clear(Theme.Bg);
@@ -2268,7 +2888,7 @@ namespace Amberlight
                     for (int col = 0; col < 2; col++) g.FillRectangle(b, gx + col * S(5), gy + row * S(5), d, d);
             }
             TextRenderer.DrawText(g, head, fHead, new Rectangle(countR.X + S(4), 0, countR.Width - S(4), H),
-                anyWaiting ? Theme.AmberText : anyWorking ? Theme.GreenText : Theme.Dim, RowKit.One);
+                Attn.TextOn(top, Theme.Light), RowKit.One);
 
             long now = Board.Now();
             g.SetClip(chipsR);
@@ -2282,39 +2902,48 @@ namespace Amberlight
             if (overflow > 0)
             {
                 // More chips than fit: an arrow at each end that has more, amber if one of those waits on you.
-                if (scrollX > 0) DrawMore(g, true, chips.Any(c => c.S.Waiting && c.R.Left < chipsR.Left), H);
-                if (scrollX < overflow) DrawMore(g, false, chips.Any(c => c.S.Waiting && c.R.Right > chipsR.Right), H);
+                if (scrollX > 0) DrawMore(g, true, MoreKind(c => c.R.Left < chipsR.Left), H);
+                if (scrollX < overflow) DrawMore(g, false, MoreKind(c => c.R.Right > chipsR.Right), H);
             }
             // Where a dragged chip would land.
             if (dragging) using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, dropMark);
         }
 
-        // Solid amber: it needs you. Amber outline: it finished and you have not looked. A green dot: working.
-        // Plain: idle. Amber is used for nothing else, so it cannot be mistaken.
+        // The most urgent state among the chips an arrow stands for.
+        Kind MoreKind(Func<Chip, bool> hidden)
+        {
+            Kind k = Kind.Idle;
+            foreach (var c in chips) if (hidden(c) && Attn.Rank(c.S.Kind) < Attn.Rank(k)) k = c.S.Kind;
+            return k;
+        }
+
+        // Solid amber: it needs you. Solid red: it failed. Blue outline: it finished and is unread. A green dot: working.
+        // Plain: idle. Each colour means that and nothing else, and each chip says its state in words as well.
         void DrawChip(Graphics g, Chip c, bool lit, long now)
         {
             var s = c.S;
             var r = c.R;
-            bool needs = Asks(s), turn = s.Waiting && !needs;
-            float beat = needs || turn ? Beat(s, now) : 0f;
-            Color text = s.Working ? Theme.Fg : Theme.PillIdleText, age = Theme.Dim;
+            Kind k = s.Kind;
+            bool solid = k == Kind.Needs || k == Kind.Failed, outline = k == Kind.New;
+            float beat = solid || outline ? Beat(s, now) : 0f;
+            Color fill = Attn.Fill(k);
+            Color text = s.Working ? Theme.Fg : Theme.PillIdleText, age = Theme.Dim, label = Attn.TextOn(k, Theme.Light);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var path = Art.RoundRect(new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), S(5)))
             {
-                if (needs)
+                if (solid)
                 {
-                    using (var b = new SolidBrush(Theme.Mix(Board.Amber, Color.White, 0.6f * beat + (lit ? 0.18f : 0f)))) g.FillPath(b, path);
-                    text = Theme.OnLit;
-                    age = Color.FromArgb(96, 62, 0);
+                    using (var b = new SolidBrush(Theme.Mix(fill, Color.White, 0.6f * beat + (lit ? 0.18f : 0f)))) g.FillPath(b, path);
+                    text = age = label = Theme.OnLit;
                 }
                 else
                 {
                     using (var b = new SolidBrush(lit ? Theme.ChipHover : Theme.Chip)) g.FillPath(b, path);
-                    if (turn)
+                    if (outline)
                     {
-                        using (var b = new SolidBrush(Color.FromArgb(36 + (int)(120 * beat), Board.Amber))) g.FillPath(b, path);
-                        using (var p = new Pen(Board.Amber, Math.Max(1f, 1.4f * scale))) g.DrawPath(p, path);
-                        text = age = Theme.AmberText;
+                        using (var b = new SolidBrush(Color.FromArgb(36 + (int)(120 * beat), fill))) g.FillPath(b, path);
+                        using (var p = new Pen(fill, Math.Max(1f, 1.4f * scale))) g.DrawPath(p, path);
+                        text = age = Attn.TextOn(k, Theme.Light);
                     }
                 }
             }
@@ -2330,13 +2959,23 @@ namespace Amberlight
                 TextRenderer.DrawText(g, Age(now - s.Since), fAge, new Rectangle(right - ageW, r.Y, ageW, r.Height), age, Clipped | TextFormatFlags.Right);
                 right -= ageW + S(6);
             }
+            if (c.ShowLabel)
+            {
+                TextRenderer.DrawText(g, Attn.Label(k), fLabel, new Rectangle(right - c.LabelW, r.Y, c.LabelW, r.Height), label, Clipped | TextFormatFlags.Right);
+                right -= c.LabelW + S(6);
+            }
             TextRenderer.DrawText(g, s.Project, fName, new Rectangle(x, r.Y, Math.Max(0, Math.Min(c.Name, right - x)), r.Height), text, Clipped);
             x += c.Name + S(6);
+            if (c.TagW > 0 && right > x)
+            {
+                TextRenderer.DrawText(g, c.Tag, fAge, new Rectangle(x, r.Y, Math.Min(c.TagW, right - x), r.Height), age, Clipped);
+                x += c.TagW + S(6);
+            }
             if (c.ExtraGot > 0 && right > x)
                 TextRenderer.DrawText(g, c.Extra, fText, new Rectangle(x, r.Y, Math.Min(c.ExtraGot, right - x), r.Height), text, Clipped);
         }
 
-        void DrawMore(Graphics g, bool left, bool waiting, int H)
+        void DrawMore(Graphics g, bool left, Kind more, int H)
         {
             int w = S(12), x = left ? chipsR.Left : chipsR.Right - w;
             using (var b = new SolidBrush(Theme.Bg)) g.FillRectangle(b, x, 1, w, H - 2);
@@ -2344,7 +2983,7 @@ namespace Amberlight
             var pts = left ? new[] { new Point(cx + a / 2, cy - a), new Point(cx - a / 2, cy), new Point(cx + a / 2, cy + a) }
                            : new[] { new Point(cx - a / 2, cy - a), new Point(cx + a / 2, cy), new Point(cx - a / 2, cy + a) };
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var b = new SolidBrush(waiting ? Board.Amber : Theme.Dim)) g.FillPolygon(b, pts);
+            using (var b = new SolidBrush(Attn.Lit(more) ? Attn.Fill(more) : Theme.Dim)) g.FillPolygon(b, pts);
             g.SmoothingMode = SmoothingMode.Default;
         }
 
@@ -3235,6 +3874,16 @@ namespace Amberlight
         [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
         [DllImport("user32.dll")] static extern bool IsWindowArranged(IntPtr h);
+        [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
+
+        // Milliseconds since the last key press or mouse move anywhere. If Windows will not say, "a long time": nothing is read on a guess.
+        public static long IdleMs()
+        {
+            var i = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            if (!GetLastInputInfo(ref i)) return long.MaxValue;
+            return unchecked((uint)Environment.TickCount - i.dwTime);
+        }
 
         // True while Windows Snap holds the window in a layout zone. The export exists from Windows 10 1903 on.
         public static bool Arranged(IntPtr h)
