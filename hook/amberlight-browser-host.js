@@ -55,7 +55,7 @@ function handle(msg) {
   // written anything since we started watching is just "ready".
   const state = msg.busy ? 'working' : t.state === 'working' ? 'done' : t.state;
   if (state !== t.state) { t.state = state; t.since = t.ts = now; }
-  // Whether a finished reply has been read is Amberlight's call (tab in front 15 s, you at the keyboard): no seen flag is written.
+  // Whether a finished reply has been read is Amberlight's call (you opened it): no seen flag is written.
 
   const rec = {
     session: 'browser-' + process.pid + '-' + msg.tab,

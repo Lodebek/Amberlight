@@ -75,6 +75,9 @@ once a second (`Board.Scan`). Four things feed the list:
 by walking up from the `claude` process, Antigravity by the start of the conversation title. It also adds a row
 for every VS Code window that no session has claimed.
 
+**Words.** The code and this file say *strip* and *chip*. The menu and the README say *taskbar* and *session*,
+because readers did not know the other two. Keep them out of anything a user sees.
+
 There are two views of the same `sessions` list. The **strip** (`Strip`, a form docked to a screen edge) is the
 default; the **list** (`Board`) is the older window. `Board.Scan` sorts the list (`BySlot`: by urgency first if
 the owner turned that on, local rows before remote ones, then the order saved in `order.txt`, then by name) and
@@ -102,12 +105,14 @@ owner turned it off (`Alerts.Level2`), NEW; with none of those they count WORKIN
 NEEDS YOU, red for FAILED, green for WORKING (`ApplyStatus`).
 
 **What reads a finished turn** (`ReadStore`, `seen.txt`). `Scan` sets `Session.Seen` afresh each time: a `done`
-or `failed` row is read only if `seen.txt` holds its exact session and `ts`. Only these put it there: Mark read
-and Mark all read (`Board.MarkRead`, `MarkAllRead`), a request in `marks\` (`Marks.Apply`), and its window (or
-browser tab, `BrowserFront`) staying in front for `Attn.DwellMs` (15 s), counted from the finish, while the last
-key press or mouse move is under 15 s old (`ReadStore.Watch`, `Native.IdleMs`). A new prompt ends the finish,
-and the next one has a new `ts`. A click, a window that was already in front when the turn ended, and age never
-read anything. A question stays NEEDS YOU whatever `seen.txt` says, and `Scan` does not run the dwell for it.
+or `failed` row is read only if `seen.txt` holds its exact session and `ts`. Only these put it there: a click that
+opened its window or tab (`Board.Opened`, from `Jump`), Mark read and Mark all read (`Board.MarkRead`,
+`MarkAllRead`), a request in `marks\` (`Marks.Apply`), and its window (or browser tab, `BrowserFront`) staying in
+front while the last key press or mouse move is under 15 s old (`ReadStore.Watch`, `Native.IdleMs`). That takes
+`Attn.OpenMs` (3 s) if the window came forward after the finish, and `Attn.DwellMs` (15 s, from the finish) if it
+was in front already or other rows share it. `Scan` calls `ReadStore.Track` for every row, working ones too, so
+that "in front already" is known. A new prompt ends the finish, and the next one has a new `ts`. A click that
+found nothing to open, and age, never read anything. A question stays NEEDS YOU whatever `seen.txt` says, and `Scan` does not run the dwell for it.
 Mark unread while the window is in front holds until the window has left the front. Remote rows skip all of
 this: `unread` in their file decides, and their Mark read and Mark unread go out as requests in `remote-marks\`
 (`RemoteRows.WriteMark`).
@@ -139,6 +144,8 @@ These came from the owner using it all day. Do not trade them away for something
   which PC instead (`remote · <PC>`).
 - **A reply that ends on a question stays NEEDS YOU until the owner types an answer.** Having the window in
   front does not clear it; that is how questions got missed.
+- **Opening a finished session reads it.** NEW means "you have not opened this yet", nothing more. Asking for 15
+  unbroken seconds in front, whatever was clicked, left a chat on NEW that the owner had opened again and again.
 - **Missing a wait is worse than a false alarm.** The owner lost half an hour to an unseen question.
 - State is read down a column of same-sized pills. Keep them the same size and place on every row of the list.
 - **On the strip, amber means it needs you and nothing else.** Green is working, red is failed, blue is new
@@ -248,7 +255,7 @@ well as the public `HomeOverride`. Keep those reachable. It exits with 1 if any 
 They cover each state's kind, label, colour and contrast in both themes, the text beside the pill and the
 summary, the urgency order, when a finish is read (`ReadStore.Watch`), `seen.txt` across a restart, the
 `marks\` inbox, the alert rules (once per event, level 1 off, quiet hours, mute, watch, window in front),
-`Board.Age`, a real `Board` on a scratch folder (a click reads nothing, Mark read, Mark unread, Mark all read, a
+`Board.Age`, a real `Board` on a scratch folder (a click that opens nothing reads nothing, opening reads, Mark read, Mark unread, Mark all read, a
 restart, parking a dead session), and remote rows (freshness, bad and oversized files, length limits,
 addresses, order, `remote-marks\` requests, alerts).
 
@@ -293,6 +300,8 @@ owner's screen: say so before doing it.
 - If behaviour changed, the README changed: the section for that feature, **Limits**, and **Privacy** if
   anything new is read or saved.
 - `docs/screenshot.png` is the `--demo` board at 900 px wide. If rows look different, retake it.
+- `docs/desktop.png` is the real taskbar and hover card, drawn off-screen with demo sessions over an illustrated
+  desktop. If either looks different, retake it.
 - `docs/strip.png` is made from the `--demo --strip` strip. If chips look different, retake it.
 - `docs/taskbar.png` is the taskbar button with an amber count. If the badge or the bar changes, retake it.
 - Commit and push only when the owner asks.

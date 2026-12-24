@@ -119,45 +119,48 @@ namespace Amberlight
         static void Dwell()
         {
             const long T = 1000000000;
-            // Window comes to the front 20 s after the finish and stays; keyboard used throughout.
+            // Opened after the finish: read 3 seconds later.
             var r = new ReadStore();
-            Check(!r.Watch("s", T, true, T + 20000, 0), "in front: the clock starts when it comes forward");
-            Check(!r.Watch("s", T, true, T + 34000, 100), "14 seconds in front: not read");
-            Check(r.Watch("s", T, true, T + 35000, 100), "15 seconds in front with input: read");
+            Check(!r.Watch("s", T, true, false, T + 20000, 0), "opened: not read in the same instant");
+            Check(!r.Watch("s", T, true, false, T + 22000, 100), "opened 2 s ago: not read");
+            Check(r.Watch("s", T, true, false, T + 23000, 100), "opened 3 s ago: read");
             Check(r.IsRead("s", T), "...and recorded");
 
-            // In front when the turn ends, for an hour before: not read at the moment of finish, nor 14 s after.
+            // In front when the turn ends, for an hour before: 15 s from the finish, not 3.
             r = new ReadStore();
-            Check(!r.Watch("s", T, true, T - 3600000, 0), "in front before the finish: nothing yet");
-            Check(!r.Watch("s", T, true, T, 0), "in front at the moment it finishes: not read");
-            Check(!r.Watch("s", T, true, T + 14000, 0), "in front 14 s after the finish: not read");
-            Check(r.Watch("s", T, true, T + 15000, 0), "in front 15 s after the finish: read");
+            r.Track("s", true, T - 3600000);
+            Check(!r.Watch("s", T, true, false, T + 500, 0), "in front as it finishes: not read");
+            Check(!r.Watch("s", T, true, false, T + 14000, 0), "in front 14 s after the finish: not read");
+            Check(r.Watch("s", T, true, false, T + 15000, 0), "in front 15 s after the finish: read");
 
-            // 15 seconds in front, but nobody at the keyboard.
+            // A window that other sessions share: opening it does not say which one you looked at.
             r = new ReadStore();
-            r.Watch("s", T, true, T, 0);
-            Check(!r.Watch("s", T, true, T + 15000, 15001), "15 seconds in front without input: not read");
-            Check(!r.Watch("s", T, true, T + 60000, 40000), "a minute in front without input: not read");
-            Check(r.Watch("s", T, true, T + 61000, 2000), "input arrives: read");
+            r.Watch("s", T, true, true, T + 20000, 0);
+            Check(!r.Watch("s", T, true, true, T + 34000, 0), "shared window, 14 s: not read");
+            Check(r.Watch("s", T, true, true, T + 35000, 0), "shared window, 15 s: read");
+
+            // In front, but nobody at the keyboard.
+            r = new ReadStore();
+            r.Watch("s", T, true, false, T, 0);
+            Check(!r.Watch("s", T, true, false, T + 60000, 40000), "a minute in front without input: not read");
+            Check(r.Watch("s", T, true, false, T + 61000, 2000), "input arrives: read");
 
             // A break resets the clock.
             r = new ReadStore();
-            r.Watch("s", T, true, T, 0);
-            r.Watch("s", T, true, T + 10000, 0);
-            r.Watch("s", T, false, T + 11000, 0);
-            Check(!r.Watch("s", T, true, T + 12000, 0), "left the front and came back: clock restarts");
-            Check(!r.Watch("s", T, true, T + 26000, 0), "...14 s after coming back: not read");
-            Check(r.Watch("s", T, true, T + 27000, 0), "...15 s after coming back: read");
+            r.Watch("s", T, true, false, T + 1000, 0);
+            r.Watch("s", T, false, false, T + 2000, 0);
+            Check(!r.Watch("s", T, true, false, T + 5000, 0), "left the front and came back: clock restarts");
+            Check(r.Watch("s", T, true, false, T + 8000, 0), "...3 s after coming back: read");
 
             // Mark unread while it is in front: it is not read again until you have looked away.
             r = new ReadStore();
             r.MarkRead("s", T);
             Check(r.MarkUnread("s", T) && !r.IsRead("s", T), "mark unread puts it back");
-            r.Watch("s", T, true, T + 100000, 0);
-            Check(!r.Watch("s", T, true, T + 130000, 0), "still in front after mark unread: stays unread");
-            r.Watch("s", T, false, T + 131000, 0);
-            r.Watch("s", T, true, T + 132000, 0);
-            Check(r.Watch("s", T, true, T + 147000, 0), "after looking away and back: can be read again");
+            r.Watch("s", T, true, false, T + 100000, 0);
+            Check(!r.Watch("s", T, true, false, T + 130000, 0), "still in front after mark unread: stays unread");
+            r.Watch("s", T, false, false, T + 131000, 0);
+            r.Watch("s", T, true, false, T + 132000, 0);
+            Check(r.Watch("s", T, true, false, T + 135000, 0), "after looking away and back: can be read again");
 
             // A new prompt is a new ts: the old mark no longer applies.
             r = new ReadStore();
@@ -361,15 +364,24 @@ namespace Amberlight
                 Eq(string.Join(",", b.Sessions.Select(x => x.Id)), "ask,bad,fin,aaa", "board: with the urgency toggle on, needs you, failed, new, working");
                 b.sortUrgency = false; b.Scan();
 
-                // A click does not read anything.
+                // These rows have no window: a click that opens nothing reads nothing.
                 foreach (var s in b.Sessions.ToList()) b.Jump(s);
                 b.Scan();
-                Eq(KindIn(b, "fin"), Kind.New, "click on its row: still New");
-                Eq(KindIn(b, "bad"), Kind.Failed, "click on a failed row: still Failed");
-                Check(!File.Exists(Path.Combine(home, "seen.txt")), "click on a row writes nothing to seen.txt");
+                Eq(KindIn(b, "fin"), Kind.New, "click that found no window: still New");
+                Eq(KindIn(b, "bad"), Kind.Failed, "click that found no window, failed row: still Failed");
+                Check(!File.Exists(Path.Combine(home, "seen.txt")), "click that found no window writes nothing to seen.txt");
                 // Many scans with nobody looking: still unread (no age, no window rule).
                 for (int i = 0; i < 3; i++) b.Scan();
                 Eq(KindIn(b, "fin"), Kind.New, "repeated scans: still New");
+                // A click that did open its window or tab reads it at once. A question it does not touch.
+                foreach (var s in b.Sessions.ToList()) b.Opened(s);
+                Check(b.Sessions.First(x => x.Id == "fin").Kind == Kind.Idle, "opened: Idle at once");
+                b.Scan();
+                Eq(KindIn(b, "fin"), Kind.Idle, "opened: read, and stays read");
+                Eq(KindIn(b, "bad"), Kind.Idle, "opened a failed one: read");
+                Eq(KindIn(b, "ask"), Kind.Needs, "opened a question: still needs you");
+                b.MarkUnread(b.Sessions.First(x => x.Id == "fin"));
+                b.MarkUnread(b.Sessions.First(x => x.Id == "bad"));
 
                 // The session starts again: same finish, new process, same ts. Still unread.
                 Put(home, "fin", "done", now - 60000, false, 0, ",\"extra\":1");

@@ -1,27 +1,29 @@
 # Amberlight
 
-**A strip along the edge of your screen with one chip for every AI coding session. See at a glance which are
-working and which are waiting on you.**
+**A taskbar for your AI sessions.**
 
-<img src="docs/taskbar.png" alt="Amberlight's taskbar button with an amber badge showing 3" height="72" align="right">
+![A Windows desktop with two windows open and the Amberlight taskbar along the bottom edge. It says "2 needs you · 1 failed · 1 new · 2 working" and lists seven sessions, each with its state and how long it has been in it. The mouse rests on mobile-app, and a card above the taskbar shows its question: "Should the sync queue survive a sign-out?"](docs/desktop.png)
+
+Amberlight is a small Windows app that shows every AI coding session you have open, which ones are working, and
+which ones are waiting on you. Click a session to go to its window.
+
+[DashLamp](https://github.com/Lodebek/dashlamp) puts the same sessions on every other screen you own.
+
+## Why
 
 Running six or eight Claude Code sessions at once is great until you lose track of them. One finished ten minutes
 ago, one has been sitting on a permission prompt, and you're tiling windows across a 4K screen trying to work out
 which is which.
 
-Amberlight is a small Windows app that keeps them all in view. It puts a thin **strip** along the top or bottom
-edge of a screen, with one chip for every session. A chip names its session, says what state it is in and for
-how long, and a chip that waits on you says why.
-
-![The strip in light mode, shown in three pieces: the summary "2 needs you · 1 failed · 2 new · 3 working", then ten chips. Antigravity, billing-service and firmware are working, with a green dot. api-gateway and mobile-app are solid amber and say NEEDS YOU. docs-site and Gemini are outlined in blue and say NEW. export-job is solid red and says FAILED. legacy-importer and scratch-pad are plain](docs/strip.png)
-
-The picture is one strip, cut into three pieces to fit the page.
+Amberlight keeps them all in view. Its taskbar is a thin bar along the top or bottom edge of a screen, separate
+from the Windows one. It names every session, says what state each is in and for how long, and when a session
+is waiting on you, it says why.
 
 - **Amber, NEEDS YOU:** a permission prompt, a question, or a plan to review.
 - **Red, FAILED:** the turn ended on an API error and you have not read it.
 - **Blue, NEW:** a turn finished and you have not read the result.
 - **Green, WORKING:** it is running (also while it waits on a background subagent or workflow).
-- **Grey, IDLE:** finished and read, or nothing sent yet.
+- **Gray, IDLE:** finished and read, or nothing sent yet.
 
 What it lists:
 
@@ -32,33 +34,37 @@ What it lists:
 
 What you do with it:
 
-- **Click a chip** to bring that session's VS Code or terminal window to the front, or its browser tab.
-- **Rest the mouse on a chip** for the full detail: the project, the app it is in, its state and since when,
+- **Click a session** to bring its VS Code or terminal window to the front, or its browser tab.
+- **Rest the mouse on a session** for the full detail: the project, the app it is in, its state and since when,
   the chat title, and the question or your latest request.
-- **Read the summary** at the left of the strip ("1 needs you · 3 new"). It is always there. Click it to go to
+- **Read the summary** at the left of the taskbar ("1 needs you · 3 new"). It is always there. Click it to go to
   the session that has waited longest.
 - **Get a Windows notification and a taskbar flash** when a session needs you or fails, unless you are looking
-  at it. New results are quiet: colour and counts only. Click a notification to jump to that session.
+  at it. New results are quiet: color and counts only. Click a notification to jump to that session.
 
-The strip is about 30 pixels tall (58 when the chips need a second row), and other windows stop short of it, so
-it takes very little of the screen.
+The Amberlight taskbar is about 30 pixels tall (58 when the sessions need a second row), and other windows stop
+short of it, so it takes very little of the screen.
 
 There is also a fuller view, the **list**: one tall row per session. Open it from the menu ("Show the full list")
-or by clicking Amberlight's taskbar button, which shows a badge with how many are waiting, in the colour of the
-most urgent state.
+or by clicking Amberlight's button on the Windows taskbar, which shows a badge with how many are waiting, in the
+color of the most urgent state.
+
+In the picture at the top, the taskbar and the card are drawn by the app itself, with made-up sessions. The desktop
+behind them is an illustration.
 
 > Not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 
 ## Contents
 
+- [Why](#why)
 - [Install](#install)
 - [States](#states)
-- [The strip](#the-strip)
+- [The Amberlight taskbar](#the-amberlight-taskbar)
 - [The list](#the-list)
 - [Clicks and menus](#clicks-and-menus)
 - [Unread results, and what reads them](#unread-results-and-what-reads-them)
 - [Notifications](#notifications)
-- [The taskbar button and the icon by the clock](#the-taskbar-button-and-the-icon-by-the-clock)
+- [The Windows taskbar button and the icon by the clock](#the-windows-taskbar-button-and-the-icon-by-the-clock)
 - [Sessions on your other PCs](#sessions-on-your-other-pcs)
 - [AI chat tabs in your browser](#ai-chat-tabs-in-your-browser)
 - [Google Antigravity](#google-antigravity)
@@ -78,8 +84,8 @@ cd Amberlight
 .\install.ps1 -StartWithWindows
 ```
 
-Then right-click Amberlight's taskbar button and choose **Pin to taskbar**. The strip appears along the bottom of
-your main screen.
+Then right-click Amberlight's button on the Windows taskbar and choose **Pin to taskbar**. Amberlight's own
+taskbar appears along the bottom of your main screen.
 
 Every open VS Code window gets a row straight away. A session that was already running says IDLE until it next
 does something, so send each one any message to get its real state. A session already running in a terminal
@@ -88,7 +94,7 @@ appears when it next does something. New sessions show up as soon as they start.
 If PowerShell refuses to run the script, use `powershell -ExecutionPolicy Bypass -File .\install.ps1 -StartWithWindows`.
 
 To try it first without installing anything: `.\build.ps1`, then `.\bin\Amberlight.exe --demo` for the list, or
-`.\bin\Amberlight.exe --demo --strip` for the strip, floating over the bottom of your main screen without
+`.\bin\Amberlight.exe --demo --strip` for the taskbar, floating over the bottom of your main screen without
 reserving any room. The demo shows ten made-up sessions. Clicking them jumps nowhere and nothing is saved.
 
 Browser chat tabs need one more step: see [AI chat tabs in your browser](#ai-chat-tabs-in-your-browser).
@@ -96,7 +102,7 @@ Antigravity needs none.
 
 ### What the installer does
 
-1. Asks a running Amberlight to close cleanly (`Amberlight.exe --quit`), so the strip gives its room back, and
+1. Asks a running Amberlight to close cleanly (`Amberlight.exe --quit`), so its taskbar gives its room back, and
    force-stops whatever is left.
 2. Builds `Amberlight.exe` into `%LOCALAPPDATA%\Amberlight` and copies the hook script next to it.
 3. Backs up `~/.claude/settings.json` (as `settings.json.bak-amberlight-<date>-<time>`), then adds the hooks
@@ -127,55 +133,60 @@ installed, the uninstaller says so and you take the hooks that mention `amberlig
 | Switch | What it does |
 |---|---|
 | (none) | Starts Amberlight. If it is already running, the running copy's list comes forward instead |
-| `--min` | Starts with the list minimized. The sign-in entry uses it. With the strip on, the list starts minimized anyway |
+| `--min` | Starts with the list minimized. The sign-in entry uses it. With the Amberlight taskbar on, the list starts minimized anyway |
 | `--demo` | Shows ten made-up sessions as the list. No hooks, no data folder, no icon by the clock, nothing saved |
-| `--demo --strip` | The same sessions as the strip, on the bottom of the main screen, reserving no room |
-| `--quit` | Asks every running copy of this build to close, a demo included. The strip gives its room back first |
+| `--demo --strip` | The same sessions on the Amberlight taskbar, at the bottom of the main screen, reserving no room |
+| `--quit` | Asks every running copy of this build to close, a demo included. The taskbar gives its room back first |
 | `--home <folder>` | Runs on a scratch data folder instead of the real one, for tests and pictures. Such a copy runs beside the installed one, matches no windows, reads no Antigravity, reserves no room and shows no icon by the clock |
-| `--light`, `--dark` | Force light or dark colours, whatever Windows is set to |
+| `--light`, `--dark` | Force light or dark colors, whatever Windows is set to |
 | `--make-icon <file>` | Writes the app icon to a file and exits. `build.ps1` uses it |
 
 ## States
 
-A row is always in one of five states. The colours mean the same everywhere: the strip, the list, the summary,
-the taskbar badge and the icon by the clock.
+A row is always in one of five states. The colors mean the same everywhere: the Amberlight taskbar, the list, the summary,
+the badge on the Windows taskbar and the icon by the clock.
 
-| Label | Colour | Starts when | Ends when |
+| Label | Color | Starts when | Ends when |
 |---|---|---|---|
 | **NEEDS YOU** | Amber | A permission prompt, a question the session puts to you, a plan to review, a request for input, or a Claude Code notification. Also a reply that ends by asking you something | The session moves on: the tool you allowed finishes, or the turn ends. A reply that ended on a question ends only when you type an answer in that session |
 | **FAILED** | Red | The turn ended on an API error | You read it (then IDLE), or you send a new prompt (then WORKING) |
 | **NEW** | Blue | The turn finished | You read it (then IDLE), or you send a new prompt (then WORKING) |
 | **WORKING** | Green | You sent a prompt, or a tool ran. Also a turn that ended while a background subagent, monitor or workflow was still running | The turn finishes or fails, or it needs you |
-| **IDLE** | Grey | A result you have read. A session that has started and been sent nothing. A VS Code window whose session has not reported yet | The next prompt |
+| **IDLE** | Gray | A result you have read. A session that has started and been sent nothing. A VS Code window whose session has not reported yet | The next prompt |
 
 NEEDS YOU, FAILED and NEW are the three **lit** states. They are the ones the summary counts first, the ones a
-click on the summary goes to, and the ones that pulse on the strip when they begin.
+click on the summary goes to, and the ones that pulse on the taskbar when they begin.
 
 - **A reply that ends by asking you something** ("Shall I push this to GitHub?") is NEEDS YOU, with the question
   on it, and stays so until you type an answer in that session. Reading it, and Mark read, do not clear it. This
   covers Claude Code sessions and Antigravity, not browser tabs.
 - **What counts as reading** a NEW or FAILED row is in
-  [Unread results, and what reads them](#unread-results-and-what-reads-them). A click does not.
+  [Unread results, and what reads them](#unread-results-and-what-reads-them). In short: opening it.
 - **The summary** counts the states in that order: "1 needs you · 1 failed · 3 new · 2 working". States with
   none are left out. With nothing to count it says "All idle", and with no rows "No sessions" ("No sessions yet"
-  on the list). It is written in the colour of the most urgent state on the list.
+  on the list). It is written in the color of the most urgent state on the list.
 - **Each row says why and since when**, beside its state: "Asked · 5 min ago", "Failed · 25 min ago",
   "Finished · 2 h ago", "Running · 12 min", "Background job · 12 min", "Idle · 5 h ago". Under a minute it says
   "just now" (or "under a minute" for one that is running). A row that has never run says nothing there.
-- **Colours follow Windows:** light or dark as "Windows mode" is set in Settings > Personalization > Colors, and
-  the accent colour for the drop marker when you drag. Amber, red, blue and green keep their meaning in both.
-  Text in those colours is darkened on a light background so it stays readable. This applies to the strip, the
+- **Colors follow Windows:** light or dark as "Windows mode" is set in Settings > Personalization > Colors, and
+  the accent color for the drop marker when you drag. Amber, red, blue and green keep their meaning in both.
+  Text in those colors is darkened on a light background so it stays readable. This applies to the taskbar, the
   list and the hover card, and they follow a change while Amberlight runs.
 
-## The strip
+## The Amberlight taskbar
 
-The strip is the main view. It sits along the top or bottom edge of a screen with every session as a chip. It is
-30 pixels tall at 100% display scaling (45 at 150%).
+The taskbar is the main view. It sits along the top or bottom edge of a screen and shows every session. It is
+30 pixels tall at 100% display scaling (45 at 150%). In this README, "the taskbar" is Amberlight's, and the one that
+comes with Windows is "the Windows taskbar".
 
-**A chip** shows the project name, the state in words, and how long the session has been in that state, in one
+![The Amberlight taskbar in light mode, shown in three pieces: the summary "2 needs you · 1 failed · 2 new · 3 working", then ten sessions. Antigravity, billing-service and firmware are working, with a green dot. api-gateway and mobile-app are solid amber and say NEEDS YOU. docs-site and Gemini are outlined in blue and say NEW. export-job is solid red and says FAILED. legacy-importer and scratch-pad are plain](docs/strip.png)
+
+The picture is one taskbar, cut into three pieces to fit the page.
+
+**Each session** shows its project name, its state in words, and how long it has been in that state, in one
 unit: 31s, 12m, 3h, 2d.
 
-| Chip | Means |
+| Looks like | Means |
 |---|---|
 | Solid amber | NEEDS YOU |
 | Solid red | FAILED |
@@ -183,78 +194,79 @@ unit: 31s, 12m, 3h, 2d.
 | Green dot | WORKING |
 | Plain | IDLE |
 
-**A chip whose name does not say which chat it is also shows the start of the chat's title.** That is every
+**When the name does not say which chat it is, the start of the chat's title is shown too.** That is every
 browser tab, which is named after its site ("Claude", "Gemini"), and every session that shares its project name
 with another. With no title yet, it shows the start of your latest request instead.
 
-**A lit chip says why**, after its name: the question, the permission it wants, the error, or for one that has
-just finished, what it was about. The text gets whatever room its row has left over. When several chips are lit,
-the short texts are shown whole and the long ones share the rest evenly. With no room left the chip keeps its
-colour with no text, and resting the mouse on it shows the whole thing.
+**A lit session says why**, after its name: the question, the permission it wants, the error, or for one that has
+just finished, what it was about. The text gets whatever room its row has left over. When several sessions are lit,
+the short texts are shown whole and the long ones share the rest evenly. With no room left, the session keeps its
+color with no text, and resting the mouse on it shows the whole thing.
 
-**Rows.** While the chips fit, there is one row. When they stop fitting, idle chips lose their age and the word
-IDLE, and after that the strip grows a second row (58 pixels in all, 87 at 150%) and those come back. Past two
+**Rows.** While the sessions fit, there is one row. When they stop fitting, idle sessions lose their age and the word
+IDLE, and after that the taskbar grows a second row (58 pixels in all, 87 at 150%) and those come back. Past two
 full rows they go again, then the chat titles, then idle names are shortened, and past that the mouse wheel
-slides the chips along. A chip that is lit or working always keeps its state word and its age. The strip goes
+slides the sessions along. A session that is lit or working always keeps its state word and its age. The taskbar goes
 back to one row when there is comfortably room, not the moment it would just fit, so it does not flip back and
-forth. "A second row when the chips do not fit in one" in the menu turns the second row off.
+forth. "A second row when the sessions do not fit in one" in the menu turns the second row off.
 
-**Order.** Chips keep your own order and never move on their own. Until you drag one they are in name order.
+**Order.** Sessions keep your own order and never move on their own. Until you drag one they are in name order.
 "Order sessions by urgency (needs you first)" in the menu (off by default, and it orders the list too) puts
 needs you first, then failed, then new (each longest-waiting first), then working, then idle.
 
-**The pulse.** A chip that starts to need you, fails, or finishes pulses slowly for seven seconds, then stays
-lit. If it is out of sight among chips that the wheel slides, the strip slides to it. Nothing pulses for what was
-already lit when Amberlight started.
+**The pulse.** A session that starts to need you, fails, or finishes pulses slowly for seven seconds, then stays
+lit. If it is out of sight because the wheel has slid the sessions along, the taskbar slides to it. Nothing pulses
+for what was already lit when Amberlight started.
 
-**The ends.** At the left is a grip, then the summary. Click the summary to go to the session that has waited
+**The left end.** First comes a grip, then the summary. Click the summary to go to the session that has waited
 longest: those that need you first, then failed, then new. Each further click goes to the next, and round again.
 
-**Click a chip** to jump to its window. **Rest the mouse on a chip** for about half a second to see that session
+**Click a session** to jump to its window. **Rest the mouse on a session** for about half a second to see it
 as the full list row (name, app, state, time, title, and the question or latest request) in a card beside the
-strip. Once the card is up it follows the mouse from chip to chip.
+taskbar. Once the card is up it follows the mouse from session to session.
 
-**Reorder** by dragging a chip, along its row or to the other one. Sessions of the same project move together.
+**Reorder** by dragging a session, along its row or to the other one. Sessions of the same project move together.
 Once you have dragged anything, new projects join at the end, and the order is kept. "Put the sessions back in
 name order" in the menu undoes it.
 
-**Move the strip** by dragging the grip to the top or bottom edge of any screen. Whichever half of the screen the
-mouse is in decides. The menu item "Put the strip on" lists the same choices. If that screen is unplugged the
-strip goes to the main screen, and back when the screen returns.
+**Move the taskbar** by dragging the grip to the top or bottom edge of any screen. Whichever half of the screen the
+mouse is in decides. The menu item "Put the taskbar on" lists the same choices. If that screen is unplugged the
+taskbar goes to the main screen, and back when the screen returns.
 
-**Right-click the strip** (or the icon by the clock) for the menu. The strip options:
+**Right-click the taskbar** (or the icon by the clock) for the menu. These items are about the taskbar:
 
-- **Strip along a screen edge.** Off brings back the list window as the main view.
-- **Put the strip on.** The top or bottom of each screen.
-- **Other windows make room for the strip.** On by default. Windows reserves the edge, so maximized and snapped
-  windows stop short of it. On the taskbar's edge, the strip stacks just inside the taskbar. Off, the strip
-  floats over whatever is at that edge.
-- **Hide the strip until the mouse reaches its edge.** The strip shrinks to a thin line: amber, red or blue for
-  the most urgent lit state, grey when nothing is lit. It comes out when the mouse reaches that edge and goes
+- **Taskbar along a screen edge.** Turns the Amberlight taskbar on or off. Off brings back the list window as the main
+  view.
+- **Put the taskbar on.** The top or bottom of each screen.
+- **Other windows make room for the taskbar.** On by default. Windows reserves the edge, so maximized and snapped
+  windows stop short of it. On the same edge as the Windows taskbar, Amberlight's sits just inside it. With this
+  off, it floats over whatever is at that edge.
+- **Hide the taskbar until the mouse reaches its edge.** The taskbar shrinks to a thin line: amber, red or blue for
+  the most urgent lit state, gray when nothing is lit. It comes out when the mouse reaches that edge and goes
   back half a second after the mouse leaves. It comes out by itself for seven seconds when a session starts to
   need you or fails, not for a new result. It reserves no room, and it is always on top. Turning this on turns
-  "Other windows make room for the strip" off, and the other way round.
-- **Keep the strip on top.** On by default.
-- **A second row when the chips do not fit in one.** On by default. Off keeps the strip to one row whatever
+  "Other windows make room for the taskbar" off, and the other way round.
+- **Keep the taskbar on top.** On by default.
+- **A second row when the sessions do not fit in one.** On by default. Off keeps the taskbar to one row whatever
   happens: ages go, then chat titles, then names are shortened, and then the wheel slides them.
 - **Ctrl+Alt+N goes to the next one waiting.** Off by default. A system-wide key that does what a click on the
   summary does. If another program already has that key, Amberlight says so and leaves the option off.
 
-While a full-screen app has that monitor, a strip that reserves its edge gets out from in front of it. The strip
-never takes the keyboard, so clicking it does not pull typing away from the window you were in. It has no taskbar
-button and is not in Alt+Tab. It puts itself back on its edge after Explorer restarts, the monitors change, or
-the PC wakes from sleep.
+While a full-screen app has that monitor, a taskbar that reserves its edge gets out from in front of it. The
+Amberlight taskbar never takes the keyboard, so clicking it does not pull typing away from the window you were in. It
+has no button on the Windows taskbar and is not in Alt+Tab. It puts itself back on its edge after Explorer restarts,
+the monitors change, or the PC wakes from sleep.
 
 ## The list
 
-The list is the fuller view: one tall row per session, in the same order as the chips.
+The list is the fuller view: one tall row per session, in the same order as on the taskbar.
 
 ![The list: ten made-up sessions in VS Code, a terminal, Chrome and Antigravity under the summary "2 needs you · 1 failed · 2 new · 3 working". Two need you, one failed, two are new, three are working and two are idle](docs/screenshot.png)
 
-Open it with "Show the full list" in the menu, by clicking Amberlight's taskbar button, by left-clicking the icon
+Open it with "Show the full list" in the menu, by clicking Amberlight's button on the Windows taskbar, by left-clicking the icon
 by the clock, or by starting Amberlight again.
 
-**A row** has a stripe in its state's colour at the left, and three lines:
+**A row** has a stripe in its state's color at the left, and three lines:
 
 1. The project name, and beside it the app the session lives in: VS Code, Terminal, the browser's name, or
    `remote · <PC name>`. An Antigravity row has no app label, since its name says it.
@@ -265,14 +277,14 @@ by the clock, or by starting Amberlight again.
    whose reply ended on a question, the question takes this line. On a failed row, the error does.
 
 At the right is the state, as a pill of the same size and in the same place on every row, so one look down the
-column reads them all. Beside it is why and since when. A lit row has a faint tint of its colour.
+column reads them all. Beside it is why and since when. A lit row has a faint tint of its color.
 
 **The header** shows the summary, and at the right "click a row to jump to it", or "scroll to see all 12" when
 the rows do not all fit. The mouse wheel scrolls them.
 
-**Closing it.** The X button and the Esc key keep Amberlight running, so the strip and the badge keep working.
-Quit is in the right-click menu. With the strip turned off, the list is the main view and waits on the taskbar
-when closed.
+**Closing it.** The X button and the Esc key keep Amberlight running, so the taskbar and the badge keep working.
+Quit is in the right-click menu. With Amberlight's taskbar turned off, the list is the main view and waits on
+the Windows taskbar when closed.
 
 **Size.** The list sizes itself to fit every session, up to nine tenths of the screen's work area, until you
 resize or snap it. It works with Windows Snap (Win+arrows, snap layouts, drag to an edge). Once you set a
@@ -281,21 +293,21 @@ back to automatic. "Keep the list on top" is in the same menu.
 
 ## Clicks and menus
 
-**Click a chip or a row** to jump to that session's window. It reads nothing: see
+**Click a session**, on the taskbar or in the list, to jump to that session's window. That also reads its result: see
 [Unread results](#unread-results-and-what-reads-them). For a VS Code session whose window could not be found by
 its title, the click asks VS Code to focus or open that project folder (`code <folder>`).
 
-**Right-click a chip or a row** for that session's menu:
+**Right-click a session** for its menu:
 
 | Item | What it does |
 |---|---|
 | Jump to its window | The same as a click. On a row from another PC it reads "Open on DashLamp" |
-| Mark read | Reads a NEW or FAILED row. Greyed out on any other |
+| Mark read | Reads a NEW or FAILED row. Grayed out on any other |
 | Mark unread | Puts a read result back to NEW or FAILED. It is not read again until you have looked away from that window and back |
-| Mute notifications for this session | No toast and no flash for this one. Its chip still lights and pulses |
+| Mute notifications for this session | No toast and no flash for this one. It still lights up and pulses |
 | Watch this one (toast when it next finishes) | A toast when its next turn finishes or fails, then the watch ends |
 | Open project folder | Opens the folder in Explorer |
-| Close its VS Code window, Close its terminal window, Close Antigravity, Close tab | The item says what it will close. With nothing to close it reads "Close its window" and is greyed out |
+| Close its VS Code window, Close its terminal window, Close Antigravity, Close tab | The item says what it will close. With nothing to close it reads "Close its window" and is grayed out |
 | Remove from list | Takes the row off the list |
 
 - **Closing** asks the window to close the way its own X would, so the app still asks about unsaved work. A
@@ -306,22 +318,23 @@ its title, the click asks VS Code to focus or open that project folder (`code <f
   and a VS Code window that is still open gets a row again at the next scan. An Antigravity row stays away until
   the conversation moves again.
 
-**Right-click the strip, the list's header, or the icon by the clock** for the main menu:
+**Right-click the grip, the summary or an empty spot on the taskbar, the list's header, or the icon by the clock** for
+the main menu. In it, "the taskbar" is Amberlight's:
 
 | Item | Default | What it does |
 |---|---|---|
 | Show the full list | | Opens the list window |
-| Strip along a screen edge | On | Off makes the list the main view |
-| Put the strip on | Bottom of the main screen | The top or bottom of each screen |
-| Other windows make room for the strip | On | See [The strip](#the-strip) |
-| Hide the strip until the mouse reaches its edge | Off | See [The strip](#the-strip) |
-| Keep the strip on top | On | |
-| A second row when the chips do not fit in one | On | |
-| Put the sessions back in name order | | Forgets the order you dragged. Greyed out until you have dragged something |
+| Taskbar along a screen edge | On | Off makes the list the main view |
+| Put the taskbar on | Bottom of the main screen | The top or bottom of each screen |
+| Other windows make room for the taskbar | On | See [The Amberlight taskbar](#the-amberlight-taskbar) |
+| Hide the taskbar until the mouse reaches its edge | Off | See [The Amberlight taskbar](#the-amberlight-taskbar) |
+| Keep the taskbar on top | On | |
+| A second row when the sessions do not fit in one | On | |
+| Put the sessions back in name order | | Forgets the order you dragged. Grayed out until you have dragged something |
 | Ctrl+Alt+N goes to the next one waiting | Off | A system-wide key |
 | Keep the list on top | Off | |
 | Fit the list's height to sessions | On | |
-| Order sessions by urgency (needs you first) | Off | Orders the strip and the list by state |
+| Order sessions by urgency (needs you first) | Off | Orders the taskbar and the list by state |
 | Show sessions from my other PCs | On | See [Sessions on your other PCs](#sessions-on-your-other-pcs) |
 | Toast and taskbar flash when one needs you or fails | On | See [Notifications](#notifications) |
 | Count new results on the taskbar badge | On | Off, new results stay blue but are not counted on the badge |
@@ -330,7 +343,7 @@ its title, the click asks VS Code to focus or open that project folder (`code <f
 | Mark all read | | Reads every NEW and FAILED row. A question that is waiting is not touched |
 | Clear idle sessions | | Removes every IDLE row, as "Remove from list" would. Rows from other PCs stay |
 | Open status folder | | Opens `%LOCALAPPDATA%\Amberlight\status` in Explorer |
-| Quit Amberlight | | Closes it, and the strip gives its room back |
+| Quit Amberlight | | Closes it, and the taskbar gives its room back |
 
 ## Unread results, and what reads them
 
@@ -338,15 +351,17 @@ A turn that finishes is **NEW** (or **FAILED**) from that moment, and stays so a
 your PC, and of the session itself (a resume or a reload does not erase it). Only these read it:
 
 1. You send that session a new prompt.
-2. Its window (or browser tab) is in front for **15 seconds without a break, with you typing or moving the mouse
-   during them.** The 15 seconds count from the finish: a window that was already in front when the turn ended
-   does not read it. If you were away from the keyboard, it is read at your first key press or mouse move after
-   that, provided the window is still in front.
-3. **Mark read** on its row (right-click), or **Mark all read** in the menu.
-4. Another program asks for it through the `marks\` folder: see [How it works](#how-it-works).
+2. **You click it** on the taskbar or in the list (or click the summary, or its notification) and Amberlight opens its window or tab. It is
+   read at once. A click that finds nothing to open does not read it.
+3. **You bring its window or tab forward yourself**, and it stays in front for 3 seconds. It takes 15 seconds when
+   the window was already in front as the turn ended (counted from the finish), and when several sessions share
+   the window, since being in front then says less. Either way you have to be at the keyboard: if you were
+   away, it is read at your first key press or mouse move, provided the window is still in front.
+4. **Mark read** on its row (right-click), or **Mark all read** in the menu.
+5. Another program asks for it through the `marks\` folder: see [How it works](#how-it-works).
 
-Clicking a row or a chip jumps to the session and reads nothing. Mark unread puts a read result back. It is not
-read again until you have looked away from that window and back. Nothing reads a result because time passed.
+Mark unread puts a read result back. It is not
+read again until you click it, or have looked away from that window and back. Nothing reads a result because time passed.
 
 A reply that ends by asking you something is not a result to read. It is NEEDS YOU until you type an answer in
 that session.
@@ -357,8 +372,8 @@ Rows from other PCs do not follow these rules. Whether one is read is said by th
 
 There are two levels.
 
-- **Level 1, needs you and failed:** a Windows toast and a flash of Amberlight's taskbar button.
-- **Level 2, new results:** no sound and no toast, only the blue row or chip, the summary and the badge.
+- **Level 1, needs you and failed:** a Windows toast and a flash of Amberlight's button on the Windows taskbar.
+- **Level 2, new results:** no sound and no toast, only the blue color, the summary and the badge.
 
 Working and idle say nothing.
 
@@ -376,24 +391,26 @@ Working and idle say nothing.
   sessions included.
 - **Quiet hours (no toast, no flash)** silences level 1 between two times of day, by the PC's clock. What
   happened in quiet hours is not announced afterwards.
-- **Mute, quiet hours and the level 1 switch stop the toast and the flash only.** The chip still changes colour
-  and pulses, and a hidden strip still comes out.
-- **Nothing is announced for what was already waiting when Amberlight started.** The colours and counts show it.
+- **Mute, quiet hours and the level 1 switch stop the toast and the flash only.** The session still changes color
+  and pulses, and a hidden taskbar still comes out.
+- **Nothing is announced for what was already waiting when Amberlight started.** The colors and counts show it.
 - **Sessions on other PCs** alert in the same way.
 
-## The taskbar button and the icon by the clock
+## The Windows taskbar button and the icon by the clock
+
+<img src="docs/taskbar.png" alt="Amberlight's button on the Windows taskbar, with an amber badge showing 3" height="72" align="right">
 
 Both carry the same round badge.
 
-- **Its colour** is that of the most urgent state: amber if anything needs you, else red if anything failed,
-  else blue if there are new results, else green if anything is working. With all idle, the taskbar button has
-  no badge and the icon by the clock is a grey dot.
+- **Its color** is that of the most urgent state: amber if anything needs you, else red if anything failed,
+  else blue if there are new results, else green if anything is working. With all idle, the Windows taskbar button has
+  no badge and the icon by the clock is a gray dot.
 - **Its number** is how many need you, failed or are new, taken together. With none of those it is how many are
   working. Over nine it says "9+". With "Count new results on the taskbar badge" off, new results are left out
-  of the colour and the number.
-- **The taskbar button** also shows a bar: yellow if anything needs you, else red if anything failed, else green
+  of the color and the number.
+- **The Windows taskbar button** also shows a bar: yellow if anything needs you, else red if anything failed, else green
   while any session works. Its tooltip, and the tooltip of the icon by the clock, is the summary.
-- **Click the taskbar button, or left-click the icon by the clock,** to open the list. Right-click the icon for
+- **Click that button, or left-click the icon by the clock,** to open the list. Right-click the icon for
   the main menu.
 
 The list's title reads "Amberlight (1 needs you · 3 new)" while anything is lit.
@@ -402,11 +419,11 @@ The list's title reads "Amberlight (1 needs you · 3 new)" while anything is lit
 
 Amberlight can show sessions that run on your other PCs beside the local ones. It does not find them itself.
 Another program on this PC writes them as small files into `remote\` in Amberlight's data folder, and Amberlight
-reads them at each scan. That program is DashLamp, which is separate and not part of this repo. Without it the
+reads them at each scan. That program is [DashLamp](https://github.com/Lodebek/dashlamp), which is separate and not part of this repo. Without it the
 folder stays empty and Amberlight shows local sessions only. This section says only what Amberlight does with the
 files.
 
-- **They look like local sessions:** the same chips and rows, the same states and colours, with a
+- **They look like local sessions:** the same look on the taskbar and in the list, the same states and colors, with a
   `remote · <PC name>` tag where a local row names its app. They are counted in the same summary and on the same
   badge, and they alert in the same way.
 - **They come after the local ones,** ordered by PC name, then project. Dragging does not move them. With
@@ -414,7 +431,7 @@ files.
 - **A click opens that session's page in your browser** instead of a window. The row menu calls this
   "Open on DashLamp". The address comes from the file, and it is opened only if it starts with `https://`, or
   points at this PC as `http://localhost`. A row with no usable address does nothing when clicked.
-- **Read and unread come from the files,** not from `seen.txt`. Being in front for 15 seconds does not apply.
+- **Read and unread come from the files,** not from `seen.txt`. Clicking one, or having its page in front, does not mark it read here.
   Mark read and Mark unread on such a row go out as a request file in `remote-marks\` for that other program to
   pick up. The row changes when the file in `remote\` does. A request nobody has picked up after 10 minutes is
   deleted.
@@ -454,7 +471,7 @@ seconds) from that row's file.
 
 This part is optional. With the extension loaded, Amberlight also lists your browser chats: green while a reply
 is being written, blue when it finishes and you have not read it. Clicking the row brings that browser window
-forward on that tab. The row is named after the site and labelled with the browser, and its second line is the
+forward on that tab. The row is named after the site and labeled with the browser, and its second line is the
 chat's title.
 
 Sites: Claude, ChatGPT, Gemini, Grok (grok.com), Perplexity and Meta AI. Copilot, DeepSeek and Mistral are included
@@ -590,7 +607,7 @@ Amberlight's own data is in `%LOCALAPPDATA%\Amberlight`, beside the program.
 | Path | What |
 |---|---|
 | `status\` | One file per Claude Code session and per browser chat tab |
-| `board.ini` | Where the strip and the list sit, every switch in the menu, and which sessions are muted or watched |
+| `board.ini` | Where the taskbar and the list sit, every switch in the menu, and which sessions are muted or watched |
 | `order.txt` | The order you dragged projects into: project names, one per line. Absent until you drag |
 | `seen.txt` | Which results you have read |
 | `marks\` | Requests from other programs to mark a result read or unread |
@@ -624,31 +641,31 @@ sends anywhere is a click on a row from another PC, which hands that row's page 
 - **Antigravity.** The app reads the last 128 KB of each recent transcript, in memory only, and keeps the state,
   the title and the first 160 characters of your latest request. It writes nothing to Antigravity's folders.
 - **Windows.** Once a second the app reads the titles of the windows that are open and the list of running
-  processes, to tie rows to windows, and asks Windows how long ago the last key press or mouse move was, for the
-  15 second rule. It does not see what you type. None of this is saved, except that `board.log` notes which
+  processes, to tie rows to windows, and asks Windows how long ago the last key press or mouse move was, to
+  tell whether you are there to read a result. It does not see what you type. None of this is saved, except that `board.log` notes which
   project a click or a close went to, and the folder's path when it had to ask VS Code to open one.
 - **Settings and order.** The order you drag projects into is saved in `order.txt`, which holds project folder
-  names. `seen.txt` and `board.ini` hold session ids. Nothing new is read for the strip.
+  names. `seen.txt` and `board.ini` hold session ids. Nothing more is read for the taskbar.
 - **Other PCs.** Files in `remote\` are written by another program, and requests in `remote-marks\` are left for
   it. What that program does with them is outside Amberlight.
 
 ## Limits
 
-The strip:
+The Amberlight taskbar:
 
-- The strip goes on the top or bottom edge only, not the sides. Dragging it picks the top or bottom half of a
+- It goes on the top or bottom edge only, not the sides. Dragging it picks the top or bottom half of a
   screen. There is no free placement.
-- The strip cannot sit inside the Windows taskbar itself. Windows 11 has no supported way to do that.
-- With more chips than two rows hold, idle names are shortened first, then the mouse wheel slides the chips
+- It cannot sit inside the Windows taskbar itself. Windows 11 has no supported way to do that.
+- With more sessions than two rows hold, idle names are shortened first, then the mouse wheel slides the sessions
   along. An arrow at each end shows there are more. It is amber, red or blue if one of those is lit, in the
-  colour of the most urgent, and grey otherwise.
-- When the strip gains or loses its second row, windows on that screen move by one row's height.
-- A lit chip shows only as much of its text as its row has room for. The card has all of it.
-- Reordering is by project, so two sessions of one project cannot be separated. Chips of other PCs' sessions
+  color of the most urgent, and gray otherwise.
+- When it gains or loses its second row, windows on that screen move by one row's height.
+- A lit session shows only as much of its text as its row has room for. The card has all of it.
+- Reordering is by project, so two sessions of one project cannot be separated. Sessions on other PCs
   cannot be reordered.
-- Beside a taskbar set to hide itself automatically, a strip that reserves room is untested.
-- Only a strip that reserves its edge is told when a full-screen app takes the monitor. A floating or hidden
-  strip that is kept on top stays over it.
+- Beside a Windows taskbar set to hide itself automatically, an Amberlight taskbar that reserves room is untested.
+- Only a taskbar that reserves its edge is told when a full-screen app takes the monitor. A floating or hidden
+  one that is kept on top stays over it.
 
 States and reading:
 
@@ -661,7 +678,7 @@ States and reading:
 - A background subagent, monitor or workflow that finishes with nothing to tell the agent leaves the row on
   WORKING until the session's next hook event.
 - Reading goes by window. Several sessions in one window (terminal tabs, two chats in one VS Code window) are
-  all read when that window has been in front for 15 seconds, and none of them raises a toast while it is in
+  all read when that window has been in front for 15 seconds (a click reads only the one you clicked), and none of them raises a toast while it is in
   front.
 - A row that says "window not found" cannot be read by looking at it. Use Mark read, or send it a prompt.
 - A session that ended on a result you had read can come back as NEW when it is resumed. The hook parks every
@@ -694,7 +711,7 @@ Antigravity:
   tools at once: the app counts the steps that came back, and if some are still owed after the same silence the
   row says "Waiting for you to allow a tool (4 of 5 not started)". A tool that is just slow to start looks the
   same until its step arrives.
-- An agent you stop part-way stays green until nothing has been written for 15 minutes, then turns grey.
+- An agent you stop part-way stays green until nothing has been written for 15 minutes, then turns gray.
 
 Other PCs:
 
@@ -712,7 +729,7 @@ Other PCs:
 | `install/settings.js` | Adds and removes the hooks in your Claude Code settings |
 | `build.ps1`, `install.ps1`, `uninstall.ps1` | Build, install, remove |
 | `test.ps1`, `tests/` | The tests |
-| `docs/` | The three pictures in this README |
+| `docs/` | The pictures in this README |
 | `CLAUDE.md` | Notes for working on the code with Claude Code |
 
 What Amberlight keeps on your PC is listed under [The data folder](#the-data-folder).
@@ -725,8 +742,8 @@ node tests\hook-test.js     # the hook
 ```
 
 `test.ps1` compiles `src\Amberlight.cs` together with `tests\AttentionTests.cs` into `obj\test` and runs every
-test, with the same compiler `build.ps1` uses. It checks the label and colour of every state, the order, the
-15 second rule, `seen.txt` across a restart, the `marks\` inbox, the notification rules, and the rows from
+test, with the same compiler `build.ps1` uses. It checks the label and color of every state, the order, what
+reads a result, `seen.txt` across a restart, the `marks\` inbox, the notification rules, and the rows from
 `remote\`. It ends with "N passed, N failed" and a non-zero exit code if any failed.
 
 `tests\hook-test.js` pipes made-up hook events into the hook and checks the state each one writes, the question

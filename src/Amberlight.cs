@@ -114,7 +114,9 @@ namespace Amberlight
     // What each state looks like and says: one place, so the list, the strip, the tray and the phone agree.
     static class Attn
     {
-        public const long DwellMs = 15000; // a finished turn is read once its window has been in front this long, with you at the keyboard
+        // How long a finished turn's window has to be in front, with you at the keyboard, before the turn is read.
+        public const long OpenMs = 3000;   // you brought the window forward after the finish: you opened it
+        public const long DwellMs = 15000; // it was already in front, or other sessions share it: being in front says less
         public static readonly Color Amber = Color.FromArgb(255, 176, 0);
         public static readonly Color Red = Color.FromArgb(248, 81, 73);
         public static readonly Color Blue = Color.FromArgb(56, 139, 253);
@@ -260,8 +262,8 @@ namespace Amberlight
     }
 
     // Which finished turns have been read: seen.txt, lines "<session> <ts>" meaning "read at this ts". Amberlight is its only
-    // writer. A turn is unread unless its exact session and ts are here. Nothing reads a turn by looking in its direction:
-    // only a mark, a new prompt (a new ts), or the window staying in front for DwellMs with you at the keyboard.
+    // writer. A turn is unread unless its exact session and ts are here. What reads one: opening it from Amberlight (a click
+    // that found its window or tab), a mark, a new prompt (a new ts), or its window staying in front (OpenMs, DwellMs).
     class ReadStore
     {
         readonly Dictionary<string, long> at = new Dictionary<string, long>();
@@ -273,6 +275,7 @@ namespace Amberlight
 
         public bool MarkRead(string id, long ts)
         {
+            latched.Remove(id);
             if (IsRead(id, ts)) return false;
             at[id] = ts;
             return true;
@@ -286,16 +289,23 @@ namespace Amberlight
             return true;
         }
 
-        // Called at each scan for a finished, unread turn. True when it has just been read.
-        public bool Watch(string id, long ts, bool inFront, long now, long idleMs)
+        // Called at each scan for every row, whatever its state: a window has to be known to have been in front
+        // before the turn ended, or it would look as if you had just opened it.
+        public void Track(string id, bool inFront, long now)
         {
-            if (!inFront) { front.Remove(id); latched.Remove(id); return false; }
-            long since;
-            if (!front.TryGetValue(id, out since)) front[id] = since = now;
-            if (latched.Contains(id)) return false;
-            // The clock starts when the turn finished, not when the window came forward: in front as it ended is not reading it.
-            long start = Math.Max(since, ts);
-            if (now - start < Attn.DwellMs || idleMs > Attn.DwellMs) return false;
+            if (!inFront) { front.Remove(id); latched.Remove(id); }
+            else if (!front.ContainsKey(id)) front[id] = now;
+        }
+
+        // Called at each scan for a finished, unread turn. True when it has just been read.
+        public bool Watch(string id, long ts, bool inFront, bool shared, long now, long idleMs)
+        {
+            Track(id, inFront, now);
+            if (!inFront || latched.Contains(id)) return false;
+            // The clock starts when the turn finished, if the window was in front already.
+            long since = front[id], start = Math.Max(since, ts);
+            long need = since >= ts && !shared ? Attn.OpenMs : Attn.DwellMs;
+            if (now - start < need || idleMs > Attn.DwellMs) return false;
             return MarkRead(id, ts);
         }
 
@@ -593,7 +603,9 @@ namespace Amberlight
         List<string> order = new List<string>(); // projects in the order the owner dragged them into; empty: by name
         Strip strip;
         bool hotkeyOn, hotkeyHeld;
-        string lastNext;                         // the session "next waiting" went to last, so the next press moves on
+        int nextRank = -1;     // where NextWaiting last went: its rank, since when, and its id
+        long nextSince;
+        string nextId = "";
         IntPtr menuBack, menuFrom;               // the window that was in front when a menu opened from the strip (menuFrom outlives the menu)
         readonly uint quitMsg = Program.Signal("Quit"), showMsg = Program.Signal("Show");
         readonly Dictionary<string, Transcript> transcripts = new Dictionary<string, Transcript>(StringComparer.OrdinalIgnoreCase);
@@ -926,9 +938,9 @@ namespace Amberlight
             if (!Isolated) { ScanAntigravity(list, procs); MatchWindows(list, procs); }
             IntPtr fg = Native.GetForegroundWindow();
 
-            // What is read. Only these make a finished turn read: a mark (menu, or a request in marks\), a new prompt
-            // (a new ts), and the session's window staying in front for 15 seconds with you at the keyboard.
-            // A click, or a window that happened to be in front when the turn ended, does not.
+            // What is read. These make a finished turn read: opening it from here (Opened), a mark (menu, or a request
+            // in marks\), a new prompt (a new ts), and its window staying in front with you at the keyboard: 3 seconds
+            // if you brought it forward after the finish, 15 if it was there already or other sessions share it.
             var byId = new Dictionary<string, Session>();
             foreach (var s in list) byId[s.Id] = s;
             bool readChanged = Marks.Apply(marksDir, byId, reads, now, Log) > 0;
@@ -937,10 +949,12 @@ namespace Amberlight
             {
                 s.Front = s.IsBrowser ? BrowserFront(s, fg, procs) : Looking(s, fg);
                 s.Seen = false;
+                reads.Track(s.Id, s.Front, now);
                 if (s.State != "done" && s.State != "failed") continue;
                 if (reads.IsRead(s.Id, s.Ts)) { s.Seen = true; continue; }
                 if (s.State == "done" && s.Asks) continue; // a question is not read away: only your answer ends it
-                if (reads.Watch(s.Id, s.Ts, s.Front, now, idle)) { s.Seen = true; readChanged = true; }
+                bool shared = !s.IsBrowser && !s.IsAntigravity && s.Window != IntPtr.Zero && list.Any(o => o != s && o.Window == s.Window);
+                if (reads.Watch(s.Id, s.Ts, s.Front, shared, now, idle)) { s.Seen = true; readChanged = true; }
             }
             // Sessions of the other PCs: the cloud decides what is unread, so they skip the read rules above.
             if (remoteOn) list.AddRange(RemoteRows.Load(home, now / 1000));
@@ -1057,11 +1071,15 @@ namespace Amberlight
         // The session that has waited on you longest, then on each further call the next longest, round again.
         internal void NextWaiting()
         {
-            var waiting = sessions.Where(s => s.Waiting).OrderBy(s => Attn.Rank(s.Kind)).ThenBy(s => s.Since).ToList();
+            var waiting = sessions.Where(s => s.Waiting).OrderBy(s => Attn.Rank(s.Kind)).ThenBy(s => s.Since).ThenBy(s => s.Id, StringComparer.Ordinal).ToList();
             if (waiting.Count == 0) return;
-            int i = waiting.FindIndex(s => s.Id == lastNext);
-            var next = waiting[(i + 1) % waiting.Count];
-            lastNext = next.Id;
+            // Going to a new result reads it, so it is no longer on this list the next time: carry on from the place
+            // it had, not from the top.
+            var next = waiting.FirstOrDefault(s => Attn.Rank(s.Kind) > nextRank || (Attn.Rank(s.Kind) == nextRank
+                && (s.Since > nextSince || (s.Since == nextSince && string.CompareOrdinal(s.Id, nextId) > 0)))) ?? waiting[0];
+            nextRank = Attn.Rank(next.Kind);
+            nextSince = next.Since;
+            nextId = next.Id;
             Jump(next);
         }
 
@@ -1689,9 +1707,17 @@ namespace Amberlight
         {
             if (demo) return;
             if (s.Remote) { Log("jump remote: " + (OpenUrl(s.Url) ? "opened its DashLamp page" : "no usable address")); return; }
-            if (s.IsBrowser) Log("jump " + s.Project + " (" + s.Browser + "): " + JumpToTab(s));
+            if (s.IsBrowser)
+            {
+                string failed = JumpToTab(s);
+                Log("jump " + s.Project + " (" + s.Browser + "): " + (failed ?? "asked for tab " + s.TabId));
+                if (failed == null) Opened(s);
+            }
             else if (s.Window != IntPtr.Zero && Native.IsWindow(s.Window))
+            {
                 Log("jump " + s.Project + " -> 0x" + s.Window.ToInt64().ToString("X") + ": " + Native.Focus(s.Window));
+                Opened(s);
+            }
             else if (s.IsVsCode && Directory.Exists(s.ProjectDir))
             {
                 // No window matched by title: ask VS Code to focus (or open) that folder.
@@ -1709,7 +1735,17 @@ namespace Amberlight
             if (strip != null) strip.Sync(null);
         }
 
+        // You opened this row's window or tab from here, so a new result or a failure in it is read. A question is not:
+        // only your answer ends that. A click that found nothing to open does not get this far.
+        internal void Opened(Session s)
+        {
+            if (s.Remote || (s.Kind != Kind.New && s.Kind != Kind.Failed)) return;
+            s.Seen = true;
+            if (reads.MarkRead(s.Id, s.Ts)) SaveSeen();
+        }
+
         // Browser tabs: the helper that wrote the row listens on a pipe and has the extension switch to the tab.
+        // Null when it was asked; else why not.
         string JumpToTab(Session s)
         {
             Native.AllowSetForegroundWindow(-1); // we were just clicked, so we can let the browser bring its window forward
@@ -1728,7 +1764,7 @@ namespace Amberlight
                     Log("jump " + s.Project + ": browser window 0x" + w.ToInt64().ToString("X") + ": " + Native.Focus(w));
             };
             later.Start();
-            return "asked for tab " + s.TabId;
+            return null;
         }
 
         // Sends one request about a tab ("jump", "close") to the helper that reported it. Null when it went; else why not.
@@ -1844,22 +1880,22 @@ namespace Amberlight
             var show = new ToolStripMenuItem("Show the full list", null, (s, e) => ShowBoard());
 
             // The strip: where it sits and how it behaves there.
-            var stripOn = new ToolStripMenuItem("Strip along a screen edge", null, (s, e) => SetStrip(!opt.On));
-            var dockTo = new ToolStripMenuItem("Put the strip on");
-            var pin = new ToolStripMenuItem("Other windows make room for the strip", null, (s, e) =>
+            var stripOn = new ToolStripMenuItem("Taskbar along a screen edge", null, (s, e) => SetStrip(!opt.On));
+            var dockTo = new ToolStripMenuItem("Put the taskbar on");
+            var pin = new ToolStripMenuItem("Other windows make room for the taskbar", null, (s, e) =>
             {
                 opt.Pin = !opt.Pin;
                 if (opt.Pin) opt.Hide = false; // a hidden strip has no room to keep
                 StripChanged();
             });
-            var hide = new ToolStripMenuItem("Hide the strip until the mouse reaches its edge", null, (s, e) =>
+            var hide = new ToolStripMenuItem("Hide the taskbar until the mouse reaches its edge", null, (s, e) =>
             {
                 opt.Hide = !opt.Hide;
                 if (opt.Hide) opt.Pin = false;
                 StripChanged();
             });
-            var stripTop = new ToolStripMenuItem("Keep the strip on top", null, (s, e) => { opt.OnTop = !opt.OnTop; StripChanged(); });
-            var twoRows = new ToolStripMenuItem("A second row when the chips do not fit in one", null, (s, e) => { opt.TwoRows = !opt.TwoRows; StripChanged(); });
+            var stripTop = new ToolStripMenuItem("Keep the taskbar on top", null, (s, e) => { opt.OnTop = !opt.OnTop; StripChanged(); });
+            var twoRows = new ToolStripMenuItem("A second row when the sessions do not fit in one", null, (s, e) => { opt.TwoRows = !opt.TwoRows; StripChanged(); });
             var byName = new ToolStripMenuItem("Put the sessions back in name order", null, (s, e) => { order.Clear(); SaveOrder(); Scan(); });
             var hotkey = new ToolStripMenuItem("Ctrl+Alt+N goes to the next one waiting", null, (s, e) => { SetHotkey(!hotkeyOn); SaveIni(); });
 
